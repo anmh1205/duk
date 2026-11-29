@@ -2,8 +2,9 @@
 
 Documentation locations for the robot's core software and integration layers.
 
-- [Robotics core](core.md) — modeling and control
-- [ROS 2](ros2.md) — middleware integration
+- [Floating-base core](core.md) — mechanics, control numerics and verification
+- [ROS 2](ros2.md) — reserved middleware architecture
+- [ROS geometry previews](../development/simulation-preview.md) — robot descriptions, TF, RViz and Gazebo
 - [Firmware](firmware.md) — embedded software
 - [Diagnostics](diagnostics.md) — software fault information
 

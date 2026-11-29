@@ -14,7 +14,6 @@ on:
       - "robot/config/physical/**"
       - "robot/software/core/pyproject.toml"
       - "robot/software/core/src/**"
-      - "robot/software/core/examples/**"
       - "robot/software/core/tests/**"
       - "robot/software/ros2_ws/src/**"
       - "tools/environment-check/**"
@@ -30,7 +29,6 @@ on:
       - "robot/config/physical/**"
       - "robot/software/core/pyproject.toml"
       - "robot/software/core/src/**"
-      - "robot/software/core/examples/**"
       - "robot/software/core/tests/**"
       - "robot/software/ros2_ws/src/**"
       - "tools/environment-check/**"
@@ -107,7 +105,7 @@ jobs:
       - name: Start development service and wait for health
         run: docker compose up -d --wait dev
 
-      - name: Verify tools, Python stack, model example and tests
+      - name: Verify tools, Python stack and tests
         run: |
           docker compose exec -T dev \
             bash tools/environment-check/verify-dev-container.sh --full

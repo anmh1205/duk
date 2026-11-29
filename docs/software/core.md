@@ -1,170 +1,281 @@
-# Robotics Core
+# Floating-base core
 
-The core contains the canonical leg geometry, parameterized rigid-body models,
-research controllers, estimators and numerical experiments. It runs independently
-of ROS. The synthetic NB1–NB6 studies establish software behavior for their stated
-inputs; physical parameter identification and robot controller selection remain
-separate work.
+The core assembles one DUK open tree and derives reduced and cut-joint dynamics from it. The geometry loader takes the [physical leg geometry](../../robot/config/physical/duk_leg_geometry.json) by explicit path and converts millimetres to metres. The only complete parameter fixture used in verification is [synthetic.json](../../research/experiments/duk-v3/synthetic.json), with status `synthetic_research_only`. See [ADR 0001](../decisions/0001-floating-base-core-rewrite.md) for the adopted design.
 
-## Package responsibilities
+## Modules
 
-| Package | Owns | May depend on core packages |
+| Package | Responsibility |
+| --- | --- |
+| [`spatial`](../../robot/software/core/src/duk_core/spatial) | SO(3) and SE(3) maps, motion and force cross products, spatial inertia |
+| [`multibody`](../../robot/software/core/src/duk_core/multibody) | Joint and tree definitions, manifold integration and difference, forward kinematics, frame Jacobians, CRBA, RNEA, ABA, CoM, centroidal momentum and energy |
+| [`robot`](../../robot/software/core/src/duk_core/robot) | Geometry and parameter loading, analytic four-bar kinematics, DUK tree assembly and reduced coordinate lift |
+| [`constraints`](../../robot/software/core/src/duk_core/constraints) | Loop residuals and acceleration bias, tangent-space reduction, Baumgarte KKT solve and position/velocity projection |
+| [`contact`](../../robot/software/core/src/duk_core/contact) | Thin-disk support on horizontal terrain patches, compliant force laws and acceleration-level rigid modes |
+| [`dynamics`](../../robot/software/core/src/duk_core/dynamics) | Reduced and cut-joint plants, contact and loop reactions, energy and power, friction-constrained inverse dynamics |
+| [`integrators`](../../robot/software/core/src/duk_core/integrators) | Manifold Euler, RK4 and adaptive Dormand–Prince 5(4), event localization and refinement studies |
+| [`reduced`](../../robot/software/core/src/duk_core/reduced) | Symmetric sagittal restriction and the fixed-hip wheeled inverted pendulum |
+| [`control`](../../robot/software/core/src/duk_core/control) | Linear control numerics, fixed-hip balance and full reduced whole-body QP/HQP |
+| [`estimation`](../../robot/software/core/src/duk_core/estimation) | Complementary attitude and odometry filter, floating-base error-state EKF |
+| [`simulation`](../../robot/software/core/src/duk_core/simulation) | Sampled control, explicit observation sources, synthetic sensors and typed traces |
+| [`experiments`](../../robot/software/core/src/duk_core/experiments) | Versioned JSON specs, component composition, sequential runner, bundles and CLI |
+| [`metrics`](../../robot/software/core/src/duk_core/metrics) | Mechanics, control, estimator and refinement summaries |
+
+The multibody algorithms use the spatial-vector recursions in [Featherstone, *Rigid Body Dynamics Algorithms* (2008)](https://link.springer.com/book/10.1007/978-1-4899-7560-7).
+
+The architecture test enforces the package dependencies. The core uses the
+standard library and NumPy. Inverse dynamics and control also use SciPy.
+Whole-body QP/HQP uses OSQP 0.6 through the optional `research` extra.
+
+## Frames and velocities
+
+World axes are +x forward, +y left and +z up. At nominal orientation, torso axes align with world axes. The canonical leg coordinates `(x_c, y_c)` map to torso `(x, z)`, so canonical positive CCW rotation uses axis `−y`. Both legs use the same planar geometry. The left and right mount offsets come from their respective entries in `spatial.lateral_mounts_m`.
+
+A rigid transform stores the child pose in its parent frame and maps a child point to `R x + p`. The free-flyer configuration stores the torso origin in world coordinates and its unit quaternion in `xyzw` order. Motion vectors use `[linear; angular]` order, with the base twist expressed in torso axes. Force vectors use `[force; torque]` order. RNEA and ABA take external wrenches about the body origins in body axes. Gravity is a world acceleration, and joint damping contributes to the generalized bias.
+
+Forward kinematics returns local spatial accelerations and provides local classical accelerations by adding `ω × v_linear` to the linear term. Frame Jacobian references match Pinocchio. `local` uses the named frame origin and axes, `world` uses the world origin and axes, and `local_world_aligned` uses the named origin and world axes. The frame classical bias gives `J̇v` in the last reference.
+
+## Tree and cut joints
+
+The free flyer carries the torso. On each side the tree has branches `torso → AB → BCO → wheel` and `torso → CD`. The joints are at A, B, O and D, respectively. The two copies of C are fixed frames on BCO and CD. Each loop residual takes the x and z components of their world displacement transformed back into torso axes. Differentiating in the moving torso axes defines `G` and `γ = −Ġv`, including off the constraint surface.
+
+Let `q` be the canonical linkage angle, `θ_DA` the fixed D→A direction, `β(q)` the B→C angle and `δ(q)` the D→C angle. Angles are torso-relative and canonical CCW. The passive angles use the continuous branch obtained from the B→D direction and the signed angle to the respective link.
+
+| Joint | Zero placement rotation and positive axis | Full tree coordinate |
 | --- | --- | --- |
-| `modeling` | Geometry, kinematics, mass properties, dynamics, contact laws and prescribed trajectories | `modeling` |
-| `estimation` | Filters and replay of explicit sensor channels | `estimation` |
-| `control` | LQR/MPC, torque feasibility, inverse-dynamics allocation and task/supervisor policies | `control`, `modeling` |
-| `simulation` | Initial conditions, plant stepping, sensor synthesis, fault injection, comparison runs and traces | `simulation`, `modeling`, `control`, `estimation` |
-| `visualization` | Plots and animation of model outputs | `visualization`, `modeling` |
+| A, actuated | `θ_DA` about `−y`, then joint rotation about `+y` | `q_A = q`, so `θ_AB = θ_DA − q` |
+| B, passive | Aligned with AB at B, axis `−y` | `q_B = β(q) − θ_AB` |
+| D, passive | Aligned with the torso at D, axis `−y` | `q_D = δ(q)` |
+| O, actuated | Aligned with BCO at O, axis `−y` | `ψ`, the wheel angle relative to BCO |
 
-Notebooks and examples compose these APIs. ROS adapters live in
-`robot/software/ros2_ws/src`; they consume the core and own ROS messages, TF and
-node lifecycle. The core has no reverse dependency on ROS, notebooks or tools.
-The [architecture tests](../../robot/software/core/tests/test_architecture.py)
-check these dependency directions, import cycles and geometry imports in an
-interpreter without installed optional packages.
+Each moving link uses its origin at the incoming joint and its x and z axes along the link's `(u, n)` basis. The CoM and principal moments come from the planar and spatial parameter sections. Wheels have concentric CoMs and axisymmetric inertias. Actuation columns follow hip L, hip R, wheel L, wheel R.
 
-```mermaid
-flowchart TD
-    N[Notebooks and examples] --> S[simulation]
-    N --> V[visualization]
-    N --> C[control]
-    S --> C
-    S --> E[estimation]
-    S --> M[modeling]
-    C --> M
-    V --> M
-    R[ROS adapters] --> M
+## Reduced and cut-joint equations
+
+The reduced configuration is `y = (p, R, q_L, q_R, ψ_L, ψ_R)`, with `R` stored as the same `xyzw` quaternion as in the full tree. The lift `Φ(y)` uses the offset map above. Its velocity map `v = T(y)ẏ` copies the six local base components and the hip and relative spin rates. For each hip column, the B and D rows are `β′(q) + 1` and `δ′(q)`. The only nonzero entries of `Ṫẏ` are those passive rows, with values `β″(q) q̇²` and `δ″(q) q̇²`.
+
+The reduced equations use `M_r = Tᵀ M T`, `h_r = Tᵀ(h + M Ṫẏ)` and `S_r = Tᵀ S`. The cut-joint equations use `M a + h = S τ + Gᵀ λ` with `G a = γ − 2α Gv − β²g`. Optional projection corrects the position in tangent increments and removes the velocity component normal to the constraint surface.
+
+## Wheel contact and plant outputs
+
+The thin-disk geometry assumes a locally horizontal plane. `FlatTerrain` uses
+a constant height and `StepTerrain` chooses between two horizontal patches
+according to the world x coordinate of the support point, with the right patch
+selected at the edge. The edge is a height discontinuity. The wheel geometry
+evaluates the lowest point of the disk, with gap positive above the patch. The
+right-handed contact frame is ordered longitudinal, lateral, normal. Its
+heading is the normalized cross product of world +z with the positive axle
+direction. The material velocity is `J v` at the support point. The contact
+bias `J̇ v` includes motion of the support point on the disk and rotation of
+the contact axes.
+
+`CompliantContact` clips the normal force at zero. Its linear law uses
+`k δ + b δ̇` and the Hunt–Crossley option uses `k δ^p (1 + c δ̇)`. Penetration
+`δ = max(−gap, 0)` gives the elastic potential `k δ^(p+1)/(p+1)`, with
+`p = 1` for the linear spring. Tangential force is isotropic regularized
+Coulomb friction with magnitude `μ N tanh(‖v_t‖/s)`, directed against slip.
+The law reports dissipated power after normal-force clipping. Energy balance
+holds within a horizontal patch.
+
+`RigidContact` takes declared modes in left/right order. Rolling fixes all
+three contact acceleration components. Sliding fixes the normal acceleration
+and applies Coulomb friction along the negative slip direction. With positive
+friction the sliding direction requires nonzero slip. The cut-joint solver
+includes the loop acceleration rows in the same system. Redundant rows can
+give nonunique reactions, so the least-squares solve reports the rank and
+residuals along with the returned normal and friction margins. Sustained
+contact starts from compatible positions and velocities. The caller declares
+mode changes, and impact handling is outside this phase.
+
+`DukPlant` exposes accelerations, gaps, tangential slip, contact forces, power
+and energy in either formulation. Its manifold methods delegate to the
+corresponding configuration representation. `to_full` lifts reduced states
+to tree states. A world-axis external wrench is applied about the named frame
+origin. Cut-joint output contains the C-pin multipliers in torso x/z axes and
+the loop residual. On the closure surface the multiplier gives the force on
+BCO at C, with its opposite on CD. Inverse dynamics fits actuator and reaction
+forces subject to circular Coulomb cones. Static equilibrium places the CoM
+above a common axle on flat ground and solves for hip torques with zero wheel
+torque.
+
+## Integration and sampled simulation
+
+Semi-implicit Euler advances the rates before applying the configuration
+increment. RK4 and Dormand–Prince 5(4) use a recentered exponential chart
+with the inverse right differential for the floating base. The adaptive scheme
+compares configurations with the plant's manifold difference and rates
+componentwise, with absolute and relative tolerances. It returns the accepted
+step length and the next proposal. All schemes hold the command across stages
+and adaptive retries.
+
+Scalar events, including gap crossings and lean thresholds, are bracketed
+at accepted step endpoints and localized by bisection with the held command.
+A step can miss crossings that leave both endpoints on the same side.
+Refinement studies report errors against the finest run for pose, velocity,
+energy, event time and peak slip, with orders for successive halvings where
+both errors are nonzero.
+
+The sampled loop holds each controller command from its tick to the next
+tick or termination. Scheduled assignments apply before sensing at the first
+control tick at or after the requested time. The trace records both times.
+Sensor models take caller-supplied parameters and explicit seeds. They report
+torso angular rate and specific force in torso axes, and hip and relative
+wheel-spin encoder readings in joint coordinates. Observations contain
+measurements and any estimator output. A `TruthObserver` explicitly exposes
+state and marks the observation source as `truth` in the trace.
+
+A trace stores time-aligned named channels with units, frames and temporal
+semantics. `sampled_state` represents a sample at its timestamp,
+`held_command` applies from that timestamp, `interval_mean` describes the
+preceding interval, and `event` carries discrete records with their own
+timestamps. Traces support JSON-safe dictionaries and compressed NPZ files.
+
+## Reduced views
+
+The sagittal restriction uses torso x, torso z, canonical CCW pitch, common
+hip angle and common absolute CCW wheel spin. It projects mass, bias and
+actuation and exposes normal and longitudinal rolling rows for both wheels.
+The fixed-hip pendulum further constrains the wheel heights and spins by
+flat-ground rolling. It central-differences the projected nonlinear plant
+about upright in `[axle x, axle velocity, lean, lean rate]`, using translation
+symmetry for the cyclic axle-position derivative. Lean is zero when the
+upper CoM is directly above the axle and positive forward. Input is the sum
+of forward wheel torques, applied equally with sign reversed in the tree's
+CCW convention. The closed-form oracle uses wheel mass and spin inertia,
+upper mass and CoM distance, and pitch inertia about the axle, aggregated
+from the same tree.
+
+## Balance and whole-body control
+
+`BalanceLQR` discretizes the pendulum model at the mean observed hip angle.
+The optional gain table clamps at its endpoints and interpolates within them.
+The balance state uses heading-projected axle position and velocity, torso pitch
+relative to the WIP upright, and pitch rate. Static inverse dynamics supplies
+the hip feedforward torque at the reference posture. Hip PD and wheel LQR
+commands are clipped to the declared actuator limits, with requested and
+applied torques in the report.
+
+`WholeBodyController` takes a reduced state and a rolling belief per wheel.
+Task rows use world-aligned frame kinematics and the reduced-coordinate lift.
+Pitch and roll use the torso ZYX chart. Height uses the torso origin, yaw
+rate uses world vertical angular velocity, and forward speed is the torso
+velocity along its horizontal heading. Other tasks track hip posture and
+symmetry or regularize acceleration. Each task specifies its reference,
+feedback, weight and optional hard equality.
+
+The QP decision vector contains reduced acceleration, four actuator torques
+and two contact-frame forces. It enforces the reduced equations, rolling
+contact acceleration on flagged wheels, zero force on the others, a minimum
+normal force, and torque and hip travel/rate bounds. The friction polygon is
+inscribed in the Coulomb cone, with facet count set in the solver input
+(four in the supplied benchmarks). Hip bounds enforce the full constant-
+acceleration lookahead, including interior extrema. Normal gap and speed
+stabilization are optional. An active contact in this QP is modeled as rolling
+even when the controlled plant uses compliance.
+
+Weighted mode optimizes the acceleration tasks together. Hierarchical mode
+solves each priority with OSQP and locks the unweighted attained components
+of higher levels by equality or within a declared box. The report records
+solver statuses, elapsed time, task residuals and post-solve constraint
+violations. A failed whole-body solve emits an explicit status and a zero
+standalone command. The supervisor holds the last successful command during
+brief failures and switches to LQR after the configured failure count. It
+keeps evaluating WBC during fallback and returns after the configured count
+of consecutive successes.
+
+## Estimation and observations
+
+The sensor packets contain torso gyro and specific force, joint position
+and rate, and optional binary contact switches. In the synthetic sensor
+model the switches use a declared threshold on simulated normal force.
+The complementary filter integrates gyro and acceleration, corrects roll
+and pitch with the gravity direction under a specific-force magnitude gate,
+and corrects velocity using the wheel contact-point residual when rolling
+is plausible.
+
+The EKF uses a right-multiplicative SO(3) attitude error, world velocity,
+and body-frame gyro and accelerometer biases. The 12-dimensional covariance
+is propagated with the IMU and bias noise. The wheel update uses the encoder
+and gyro rates with the same disk-support Jacobians as the plant. It treats
+zero material-point velocity as a pseudo-measurement and rejects contacts
+whose predicted tangential speed exceeds the slip gate. The correction uses
+body axes, the Joseph covariance update and a tangent-space reset. During
+a missing IMU packet it holds the last available sample with increased
+process uncertainty. Missing encoders suppress the rolling update and the
+reduced state output.
+
+Absolute yaw and horizontal position require an external reference. The
+reported horizontal position is dead reckoning from a declared origin and
+has no covariance state. Optional height is recovered algebraically from
+accepted contacts and the specified terrain height. A static test can
+separate vertical accelerometer bias from gravity more readily than it can
+separate horizontal bias from tilt. Both filters consume sensor packets only.
+A truth-driven scenario must explicitly choose the `truth` observation
+source, which the trace records. Truth used by offline error metrics is read
+from the recorded plant trace.
+
+## Headless experiments and metrics
+
+A version 1 scenario declares the model and formulation, input-file paths,
+terrain, initial state, contact law, integration and control settings,
+observations, duration and optional scheduled changes and events. Paths
+are relative to the input file and resolved in each bundle. A version 1
+experiment adds the research question, baseline, variants, Cartesian
+field sweeps, seeds, metric names and acceptance bounds. Scheduled fields
+apply at control ticks and the trace records requested and effective times.
+Touchdown and lean events are localized on bracketed integration steps.
+
+From the repository root, install the `research` extra for the WBC benchmarks.
+
+```bash
+PYTHONPATH=robot/software/core/src python -m duk_core.experiments run research/benchmarks/dynamics/free_flight_conservation.json
+PYTHONPATH=robot/software/core/src python -m duk_core.experiments sweep research/benchmarks/balancing/lean_recovery_lqr_vs_wbc.json
+PYTHONPATH=robot/software/core/src python -m duk_core.experiments convergence research/benchmarks/contact/rolling_refinement.json
+PYTHONPATH=robot/software/core/src python -m duk_core.experiments report data/results/rolling_refinement
 ```
 
-## Simulation entry points
+`run` evaluates the baseline for the declared seeds. `sweep` also evaluates
+variants and sweep combinations. `convergence` evaluates fixed steps against
+the finest run and preserves that run's trace. Each bundle has `spec.json`,
+`provenance.json`, `trace.npz` and `metrics.json`. Provenance records the
+available git revision and dirty status, the input hashes, package versions,
+platform and seed. CLI output defaults to `data/results/<spec name>/`.
+Bundle directories must be new or empty.
 
-| Study | API |
+Mechanics metrics summarize energy drift, loop closure, contact force
+extrema, penetration and peak slip. Control metrics include lean settling
+time, peak lean and roll, effort, tracking error, saturation, QP failures
+and fallback time. RMS integrates squared signals on the actual sample
+grid, using held commands and piecewise-linear state errors. Estimator
+metrics include SO(3) orientation and world velocity RMSE and tangent-space
+NEES. Refinement reports errors at each prescribed step and observed adjacent
+orders where defined.
+
+## Verification
+
+Run the suite from the repository root with the optional `test`, `verification` and `research` extras for the oracles and QP tests.
+
+```bash
+python -m pip install -e './robot/software/core[test,verification,research]'
+PYTHONPATH=robot/software/core/src python -m pytest -q robot/software/core/tests
+```
+
+| Test | Claim checked |
 | --- | --- |
-| NB3 | `duk_core.simulation.planar.simulate_planar` |
-| NB4 | `duk_core.simulation.balance.simulate_balance` |
-| NB5 | `duk_core.simulation.height.compare_height_policies` |
-| NB6 | `duk_core.simulation.whole_body.run_whole_body` |
+| [Spatial](../../robot/software/core/tests/test_spatial.py) | SO(3)/SE(3) round trips through π, Jacobian differentials and inverses, motion/force duality, inertia transforms, and rejection of invalid inertias. |
+| [Multibody](../../robot/software/core/tests/test_multibody.py) | Newton–Euler and closed-form double-pendulum agreement, positive-definite symmetric mass matrices, ABA/RNEA and mass/bias identities, finite-difference frame/CoM kinematics and gravity, the Christoffel identity, and energy and momentum drift below `1e-6` over a 2 s unforced floating-chain RK4 run. |
+| [Pinocchio oracle](../../robot/software/core/tests/test_pinocchio_oracle.py) | Open-tree mass, nonlinear effects, forward dynamics, CoM, centroidal momentum, frame placements and Jacobians agree at eight seeded configurations to `1e-9` relative tolerance with a small absolute floor. |
+| [Four-bar](../../robot/software/core/tests/test_fourbar.py) | Rigid lengths, assembly sides, FK/IK round trips, finite-difference point and angle derivatives, signed right-side limits and tangency rejection by inverse kinematics. |
+| [DUK tree and planar oracle](../../robot/software/core/tests/test_duk_tree.py) | Canonical placements, closure and `GT = 0` to `1e-12`, analytic lift derivatives, off-manifold loop derivatives, position and velocity projection, multiplier sign, and agreement with the [copied symbolic planar model](../../robot/software/core/tests/oracles/planar_lagrangian.py). |
+| [Cut-joint trajectory](../../robot/software/core/tests/test_cut_joint_dae.py) | Free-flying cut-joint and reduced trajectories start from the same closed state and run unforced with gravity for 0.5 s at a 5 ms RK4 step. With and without Baumgarte gains, sampled maximum loop drift is below `1e-8 m` and maximum joint angle difference is below `1e-7 rad`. |
+| [Wheel support](../../robot/software/core/tests/test_wheel_contact.py) | Tilted disk support, gap, frame, finite-difference Jacobian bias and the vertical-axle singularity. |
+| [Contact and plant](../../robot/software/core/tests/test_contact_phase2a.py) | Step patch selection and contact-frame velocity and bias, unilateral and isotropic force laws, lossless and damped drop energy, flat static stance in both formulations, sliding and inverse cone limits, named-frame disturbance power, driven rolling, and a 0.3 s comparison of wheel and torso poses and passive CD moments. Parameters are synthetic. |
+| [Integration, events and convergence](../../robot/software/core/tests/test_integrators.py) | Free-flight orders near one and four for Euler and RK4, adaptive embedded error and endpoint agreement, touchdown localization with fixed and adaptive methods, and scalar refinement metrics. |
+| [Sampled simulation](../../robot/software/core/tests/test_sampled_loop.py) | Command hold within ticks for fixed and adaptive runs, schedule timing, JSON and NPZ round trips, explicit truth labelling, seeded sensor observations, terminal events and cut-joint loop residuals. |
+| [Reduced views](../../robot/software/core/tests/test_reduced_views.py) | Symmetric sagittal mass, bias, actuation, gaps and rolling rows against the planar Lagrangian oracle. The numerical and closed-form WIP linearizations agree at two synthetic hip angles and each upright has one positive pole and rank-four controllability. |
+| [Control numerics](../../robot/software/core/tests/test_control_numerics.py) | Zero-order hold, Riccati solutions, finite differences, weight validation and rejection of unstabilizable plants or unstable closed loops. |
+| [Phase 2b control](../../robot/software/core/tests/test_phase2b_control.py) | Static inverse-dynamics torque agreement, active friction limits, weighted versus strict priority, hard-task infeasibility, finite-difference task bias, supervisor transitions, and compliant lean recovery with truth-labelled observations. |
+| [Phase 2b estimation](../../robot/software/core/tests/test_phase2b_estimation.py) | Ensemble NEES against chi-square bounds, gyro and vertical accelerometer bias convergence, yaw covariance growth through dropout, and rejection of encoder-injected and drive-induced slip. |
+| [Phase 2b experiments](../../robot/software/core/tests/test_phase2b_experiments.py) | Validation of all seven specs, end-to-end free-flight and formulation agreement runs, portable bundle round trips, and time-weighted metrics on a nonuniform grid. |
+| [Layer dependencies](../../robot/software/core/tests/test_architecture.py) | Each package uses only its declared dependencies. The executable composes the runner and metrics registry. The library runner receives metrics through its registry. |
 
-The whole-body allocator solves weighted or hierarchical acceleration tasks.
-Before optimization, it includes fixed effort/contact-force bounds in the hard
-equalities and uses a row-normalized SVD to express the scaled decision vector
-as `x = x0 + Z y`. Only the free coordinates `y` reach the optimizer; friction
-and remaining bounds are projected into that space. This also handles flight,
-where zero contact forces can make otherwise distinct equality rows dependent.
-Each hierarchical stage locks its attained task output before the next stage.
-The original dynamics, contact equations, force/effort/travel bounds and locked
-outputs are checked before returning a command. The objective, priority order
-and physical constraints are unchanged by this numerical reduction.
-
-The spatial experiment coordinates four internal components. Initialization
-binds the starting stance and fallback design. The observation/guard component
-owns sensor replay, friction belief and integration stop conditions. The
-reference component owns feature transitions, anchors and acceleration tasks.
-The command component selects allocator output, fallback or stop. Named trace
-columns preserve field meaning independently of dataclass declaration order.
-These helpers are private implementation details of `simulation`.
-
-The refactor moved the former `modeling.planar_experiment` and
-`control.whole_body_experiment` entry points to the paths above. NB4/NB5 runners
-also moved out of `control`; their controller algorithms remain there.
-`HipTrajectory` now belongs to `duk_core.modeling.trajectories`. Repository
-callers use the new paths. External research scripts using the old imports need
-the same update.
-
-## Coordinates, inputs and dependencies
-
-Geometry remains authoritative in
-[duk_leg_geometry.json](../../robot/config/physical/duk_leg_geometry.json).
-A is the planar origin, +x points right, +y up and CCW is positive. The linkage
-coordinate is the directed angle AB→DA, with θ_AB = θ_DA − q and θ_DA = −30°.
-The [modeling reference](../theory/modeling.md) defines the geometry and dynamics
-conventions. Geometry APIs use millimetres where named; dynamics use SI units.
-Conversions occur at their existing model boundaries.
-
-Physical values must be bound explicitly. The
-[synthetic experiment fixture](../../research/experiments/duk-v3/synthetic.json)
-is separate from the
-[unidentified parameter template](../../robot/config/physical/duk_planar_parameters.example.json).
-Core modules do not discover a repository fixture or choose a scenario at import
-time. Notebook/example callers supply those inputs.
-
-Geometry and mass-property primitives require only Python. Symbolic construction
-loads SymPy explicitly; numerical studies use the optional research dependency
-set. Package initializers keep these dependencies out of lightweight imports.
-Animation consumes canonical solved poses and updates drawing artists without
-reimplementing the mechanism.
-
-The notebook presentation module provides scalar HTML result tables, categorical
-timelines and cached-case figure pickers. It consumes arrays and drawing callbacks,
-without importing simulation runners. The first selected figure is also a normal
-notebook output for reading executed copies without a widget manager. Interactive
-changes require a live kernel. Timelines preserve the actual terminal time and
-show an instantaneous stop as a marker rather than inventing a final interval.
-The held-signal plotter repeats the final command only through the actual interval
-end, preserving partial intervals and NaN gaps for rejected commands. Continuous
-state curves remain separate from these zero-order-held command curves.
-
-`NumericPlanarBiped.center_of_mass_acceleration` computes the mass-weighted body
-accelerations `J a + Jdot v` in world `(x, z)` coordinates. The planar simulation
-uses its vertical component for contact-force diagnostics. This avoids finite
-differences at neighbouring configurations, which can leave the physical assembly
-branch even when the simulated state is valid. Tests compare the acceleration
-with independent CoM position differences and whole-system linear momentum.
-For symmetric prescribed hip motion, `upper_body_angle_derivatives(q)` combines
-the same body Jacobians and analytic curvature about the common axle. NB5 uses
-these angle derivatives instead of probing nearby postures. The underlying
-atan2 derivative primitive is shared with the spatial task acceleration bias.
-
-Velocity replay validates the complete synchronized record before changing its
-observer. Times must increase, numerical channels must be finite and contact
-flags must be boolean. Index zero is the initial prior, not an accepted odometry
-correction; later accelerations describe the interval ending at that sample.
-Spatial impulse scheduling likewise respects command sample times: a configured
-impulse is applied once at the first sample at or after its requested time,
-and is not applied when no such command sample remains.
-
-Control problem validation is shared within the control package. State-space
-matrices must have consistent finite dimensions; state/terminal quadratic weights
-are symmetric positive semidefinite, and effort weights positive definite.
-The finite-horizon LQR and condensed MPC implementations are checked against an
-independently recovered full quadratic minimum. Empty force-constraint rows are
-valid in MPC; motor bounds still apply. Invalid data raises `ValueError`, distinct
-from an infeasible solve returning `None`. Central-difference linearization copies
-each callback result before the next evaluation can overwrite a reused buffer.
-
-Contact force evaluation validates finite channels, broadcast dimensions and
-nonnegative friction before computing forces. The compliant law retains
-unilateral normal support and dissipative regularized tangential force, with one
-or two tangent components. The wheel-pendulum slip law checks the same friction
-sign and requires a positive slip scale.
-
-The spatial observer uses `||F_t||₂ / N` when updating its friction belief during
-sliding with sufficient support. This matches the isotropic plant's force norm
-and avoids a direction-dependent estimate from `|F_x| + |F_y|`. The allocator
-retains its linear inscribed friction cone. `WholeBodyTrace` records independent
-snapshots of `friction_belief` and the synthetic `actual_friction` input. Force
-observations remain from the preceding integration substep; a surface change can
-precede observation, as shown in the low-grip notebook chart.
-
-Feature participation exposes its piecewise-linear rate. The bounce reference
-uses the product rule for height, rate and the regular acceleration within each
-ramp segment. Starts, target changes, saturation and pause can change that rate
-discontinuously; no acceleration-smooth envelope or impulsive acceleration is
-introduced. Geometry, task weights and ramp-time settings are unchanged.
-
-The notebook runner owns execution provenance. Saved notebooks embed source/input
-hashes, Git state and Python/package versions; the run directory also stores that
-manifest and a source/input archive, including files not yet committed. Interactive
-setup cells print the commit/dirty state and input hashes; use the runner's saved
-outputs when the complete execution record is needed.
-
-The [Notion v3 correction review](../../research/experiments/duk-v3/notion-v3-review.md)
-documents the canonical CCW to +x pendulum mapping and source provenance.
-The core retains its correct `Ȯₓ + rφ̇ = 0` rolling sign and canonical wheel-force
-estimate. Pendulum pole/zero diagnostics live in `modeling/wheeled_pendulum.py`;
-projected A–wheel clearance lives in `modeling/kinematic_bench.py`. Both expose
-model diagnostics without introducing unidentified hardware parameters.
-
-[Core usage and notebooks](../../robot/software/core/README.md) ·
-[Engineering rules](../development/engineering-rules.md) ·
-[Testing](../development/testing.md).
+The sagittal oracle uses `η = (x, z, θ, q_L, q_R, φ_L, φ_R)`. The comparison sets the base position to `(x, 0, z)`, uses rotation `θ` about `−y`, and samples configurations at equal left and right hip angles. The lift still includes independent hip columns and wheel columns. The oracle uses absolute CCW spin, so `ψ_i = φ_i − θ − β(q_i)` and `ψ̇_i = φ̇_i − θ̇ − β′(q_i) q̇_i`. The base translation rate maps to torso axes with `Rᵀ`, and the angular rate maps to `(0, −θ̇, 0)`. The test projects mass, gravity, bias and actuation into these seven coordinates and includes the time derivative of the sagittal velocity lift in the bias comparison.

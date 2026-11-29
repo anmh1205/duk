@@ -1,4 +1,4 @@
-"""Ground-contact RViz preview. The loop is enforced by FK, not by robot dynamics."""
+"""Publish one geometrically closed cut-loop pose to TF and optionally RViz."""
 
 from pathlib import Path
 
@@ -16,20 +16,14 @@ from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
 from duk_description.kinematic_description import build_kinematic_description
+from duk_description.preview import DEFAULT_PREVIEW_ANGLE_DEG
 
 
 def start(context):
     geometry = LaunchConfiguration("geometry").perform(context)
+    q_deg = float(LaunchConfiguration("q_deg").perform(context))
     gui = LaunchConfiguration("gui").perform(context).lower() == "true"
-    urdf, _ = build_kinematic_description(geometry)
-    share = Path(get_package_share_directory("duk_description"))
-    bench = Node(
-        package="duk_description",
-        executable="kinematic_bench",
-        parameters=[{"geometry": geometry}],
-        arguments=[] if gui else ["--headless"],
-        output="screen",
-    )
+    urdf = build_kinematic_description(geometry, q_deg)
     actions = [
         Node(
             package="robot_state_publisher",
@@ -39,23 +33,13 @@ def start(context):
                 {
                     "robot_description": ParameterValue(urdf, value_type=str),
                     "use_sim_time": False,
-                    "publish_frequency": 20.0,
-                    # Preserve every coupled pose at its original stamp. The
-                    # 20 Hz timer can tick slightly below the publisher's 50 ms
-                    # throttle; interpolating dropped poses opens the cut loop.
-                    "ignore_timestamp": True,
                 }
             ],
             output="screen",
         ),
-        bench,
-        RegisterEventHandler(
-            OnProcessExit(
-                target_action=bench, on_exit=[Shutdown(reason="Kinematic bench closed")]
-            )
-        ),
     ]
     if gui:
+        share = Path(get_package_share_directory("duk_description"))
         viewer = Node(
             package="rviz2",
             executable="rviz2",
@@ -82,6 +66,9 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 "geometry",
                 default_value="/workspace/robot/config/physical/duk_leg_geometry.json",
+            ),
+            DeclareLaunchArgument(
+                "q_deg", default_value=str(DEFAULT_PREVIEW_ANGLE_DEG)
             ),
             DeclareLaunchArgument("gui", default_value="true"),
             OpaqueFunction(function=start),

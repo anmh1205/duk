@@ -2,9 +2,12 @@
 
 The DUK documentation structure covers the full intended engineering and product lifecycle. Its directory organization may be established before individual engineering designs, requirements and verification procedures have been decided.
 
-**Documented now:** the [repository layout](architecture/repository-layout.md), [core software layers](software/core.md), [Python engineering rules](development/engineering-rules.md), development environment, [static simulation preview](development/simulation-preview.md), and [kinematics / parameterized candidate dynamics](theory/modeling.md), alongside area navigation and agent guidance.
-
-**Reserved where marked:** technical architecture, hardware specifications, controller decisions, research methods and operational plans. A populated modeling or preview page does not identify physical parameters or establish a working controller.
+The [repository layout](architecture/repository-layout.md) records artifact ownership.
+The [floating-base core](software/core.md) documents the implemented mechanics and
+control numerics, and the [modeling reference](theory/modeling.md) derives the
+four-bar kinematics. The [development environment](development/environment.md),
+[Python engineering rules](development/engineering-rules.md) and
+[static preview guide](development/simulation-preview.md) cover setup and verification.
 
 ## Documentation navigation
 

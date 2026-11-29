@@ -12,7 +12,7 @@ The image contains:
 - the ROS build tooling supplied by the official ROS image;
 - a non-root `duk` developer account;
 - an isolated Python virtual environment at `/opt/duk-venv`;
-- the DUK core test/research Python dependency set.
+- the core runtime dependencies, pytest and the symbolic oracle dependencies.
 
 The repository is bind-mounted at `/workspace`. `PYTHONPATH` points at `/workspace/robot/software/core/src`, so core source edits are immediately visible without running an editable install after the container starts.
 

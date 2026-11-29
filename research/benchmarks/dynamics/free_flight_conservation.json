@@ -1,0 +1,78 @@
+{
+  "schema_version": 1,
+  "status": "synthetic_research_only",
+  "research_question": "How much mechanical energy drifts over 30 ms of unactuated DUK free flight at a 5 ms RK4 step?",
+  "baseline": {
+    "schema_version": 1,
+    "model": "duk",
+    "formulation": "reduced",
+    "parameter_path": "../../experiments/duk-v3/synthetic.json",
+    "geometry_path": "../../../robot/config/physical/duk_leg_geometry.json",
+    "terrain": {
+      "name": "flat",
+      "z0": 0
+    },
+    "initial_state": {
+      "name": "stance",
+      "hip_angle": 1.6580627893946132,
+      "height_offset": 0.25,
+      "velocity": [
+        0.2,
+        0,
+        0,
+        0.03,
+        -0.12,
+        0.04,
+        0.2,
+        -0.05,
+        0,
+        0
+      ]
+    },
+    "contact": {
+      "name": "rigid",
+      "active_set": [
+        "inactive",
+        "inactive"
+      ]
+    },
+    "friction": [
+      0.65,
+      0.65
+    ],
+    "integrator": {
+      "name": "rk4",
+      "substeps": 1
+    },
+    "control_period": 0.005,
+    "controller": {
+      "name": "constant",
+      "settings": {
+        "torque": [
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    },
+    "estimator": {
+      "name": "none"
+    },
+    "sensors": {
+      "name": "none"
+    },
+    "duration": 0.03
+  },
+  "metrics": [
+    "energy_drift"
+  ],
+  "acceptance": {
+    "energy_drift": {
+      "max": 1e-06
+    }
+  },
+  "seeds": [
+    0
+  ]
+}

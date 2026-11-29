@@ -5,30 +5,23 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "duk-core"
 version = "0.1.0"
-description = "DUK robotics modeling, control and visualization foundations"
+description = "Floating-base multibody mechanics and control numerics for DUK"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
-dependencies = []
+# Keep the NumPy 1.x ABI while ROS apt binary extensions may still target it.
+dependencies = ["numpy>=1.26,<2", "scipy>=1.11,<2"]
 
 [project.optional-dependencies]
 test = ["pytest>=8,<9"]
 dev = ["ruff==0.17.4"]
+research = ["osqp>=0.6,<1"]
 symbolic = ["sympy>=1.12,<2"]
-research = [
-  # Keep the NumPy 1.x ABI while ROS apt binary extensions may still target it.
-  "numpy>=1.26,<2",
-  "scipy>=1.11,<2",
-  "sympy>=1.12,<2",
-  "matplotlib>=3.8,<4",
-  "jupyterlab>=4,<5",
-  "ipywidgets>=8,<9",
-  "nbclient>=0.10,<1",
-  "ipykernel>=6,<8"
-]
+verification = ["pin>=2.7,<3", "sympy>=1.12,<2"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["src", "tests"]

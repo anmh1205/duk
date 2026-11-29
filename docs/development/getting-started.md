@@ -1,6 +1,6 @@
 # Getting Started
 
-The supported development workflow is container-first. A host does not need the DUK Python research stack or ROS installed locally.
+The supported development workflow is container-first. The container supplies the DUK Python dependencies and ROS.
 
 ## Host prerequisites
 
@@ -82,8 +82,7 @@ Because the Compose project name includes the ROS distro, Jazzy and Humble use s
 Inside either container workflow:
 
 ```bash
-python robot/software/core/examples/duk_leg_kinematics.py --angle-deg 75
 python -m pytest -q robot/software/core/tests
 ```
 
-The example uses the physical assembly branch from `robot/config/physical/duk_leg_geometry.json` (`-1`). Use `--branch 1` only when intentionally inspecting the mirror mathematical solution.
+See [testing](testing.md) for the standalone Python and Pinocchio checks.

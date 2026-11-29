@@ -1,0 +1,86 @@
+{
+  "schema_version": 1,
+  "status": "synthetic_research_only",
+  "research_question": "How do endpoint and peak-slip errors depend on integration step and compliant slip scale during driven rolling?",
+  "baseline": {
+    "schema_version": 1,
+    "model": "duk",
+    "formulation": "reduced",
+    "parameter_path": "../../experiments/duk-v3/synthetic.json",
+    "geometry_path": "../../../robot/config/physical/duk_leg_geometry.json",
+    "terrain": {
+      "name": "flat",
+      "z0": 0
+    },
+    "initial_state": {
+      "name": "stance",
+      "hip_angle": 1.6580627893946132,
+      "preload": true
+    },
+    "contact": {
+      "name": "compliant",
+      "stiffness": 22000.0,
+      "damping": 55.0,
+      "slip_scale": 0.035
+    },
+    "friction": [
+      0.65,
+      0.65
+    ],
+    "integrator": {
+      "name": "rk4",
+      "substeps": 8
+    },
+    "control_period": 0.008,
+    "controller": {
+      "name": "constant",
+      "settings": {
+        "torque": [
+          -2.186997828944199,
+          -2.186997828944211,
+          -0.1,
+          -0.1
+        ]
+      }
+    },
+    "estimator": {
+      "name": "none"
+    },
+    "sensors": {
+      "name": "none"
+    },
+    "duration": 0.024
+  },
+  "metrics": [
+    "pose_errors",
+    "velocity_errors",
+    "peak_slip_errors",
+    "pose_order",
+    "peak_slip"
+  ],
+  "acceptance": {
+    "pose_order": {
+      "min": 2
+    },
+    "peak_slip": {
+      "max": 0.03
+    }
+  },
+  "seeds": [
+    0
+  ],
+  "refinement_steps": [
+    0.0005,
+    0.00025,
+    0.000125
+  ],
+  "sweeps": [
+    {
+      "path": "contact.slip_scale",
+      "values": [
+        0.02,
+        0.01
+      ]
+    }
+  ]
+}

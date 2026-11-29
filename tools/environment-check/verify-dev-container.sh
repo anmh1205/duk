@@ -64,7 +64,7 @@ set +u
 source "/opt/ros/${ROS_DISTRO}/setup.bash"
 set -u
 
-for command_name in python git colcon ros2 rosdep vcs jupyter; do
+for command_name in python git colcon ros2 rosdep vcs; do
   if ! command -v "${command_name}" >/dev/null 2>&1; then
     echo "required command is missing: ${command_name}" >&2
     exit 1
@@ -83,7 +83,6 @@ if Path(sys.prefix).resolve() != expected_prefix:
     raise SystemExit(f"unexpected Python prefix: {sys.prefix}")
 
 import duk_core
-import matplotlib
 import numpy
 import rclpy
 import scipy
@@ -102,7 +101,6 @@ print(f"rclpy={Path(rclpy.__file__).resolve()}")
 print(f"numpy={numpy.__version__}")
 print(f"scipy={scipy.__version__}")
 print(f"sympy={sympy.__version__}")
-print(f"matplotlib={matplotlib.__version__}")
 PY
 
 if [[ "${mode}" == "--full" ]]; then
@@ -120,10 +118,6 @@ if [[ "${mode}" == "--full" ]]; then
 
   (
     cd "${repo_root}"
-    python robot/software/core/examples/duk_leg_kinematics.py \
-      --angle-deg 75 \
-      >/dev/null
-
     python -m pytest -q -p no:cacheprovider robot/software/core/tests
   )
 fi

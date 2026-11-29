@@ -11,7 +11,7 @@ ARG DEV_GID=1000
 ENV ROS_DISTRO=${ROS_DISTRO} \
     VIRTUAL_ENV=/opt/duk-venv \
     PATH=/opt/duk-venv/bin:${PATH} \
-    PYTHONPATH=/workspace/robot/software/core/src \
+    PYTHONPATH=/workspace/robot/software/core/src:/workspace/applications/workbench/src \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     COLCON_DEFAULTS_FILE=/etc/duk-colcon-defaults.yaml
@@ -59,7 +59,7 @@ RUN --mount=type=cache,target=/root/.cache/pip \
         "wheel>=0.45,<1" \
         "packaging>=24,<26"
 
-# Install the core's declared test/research dependency set into the image.
+# Install the core, test tools, symbolic oracles and workbench dependencies.
 # At runtime the bind-mounted workspace source takes precedence via PYTHONPATH,
 # so ordinary source edits require no editable-install bootstrap.
 COPY robot/software/core/pyproject.toml /tmp/duk-core/pyproject.toml
@@ -73,7 +73,7 @@ RUN mkdir -p /tmp/duk-core/src/duk_core \
        > /tmp/duk-core/src/duk_core/__init__.py
 
 RUN --mount=type=cache,target=/root/.cache/pip \
-    python -m pip install "/tmp/duk-core[test,research]" \
+    python -m pip install "/tmp/duk-core[test,symbolic]" "PySide6>=6.6,<7" "pyqtgraph>=0.13,<0.14" \
     && rm -rf /tmp/duk-core
 
 COPY environment/docker/ros/dev-start.sh /usr/local/bin/duk-dev-start
@@ -103,15 +103,9 @@ RUN test "${ROS_DISTRO}" = jazzy \
         ros-jazzy-rviz2 \
         ros-jazzy-ros-gz \
         ros-jazzy-robot-state-publisher \
-        ros-jazzy-python-qt-binding \
         mesa-utils \
         xauth \
     && rm -rf /var/lib/apt/lists/*
-# Ubuntu's legacy namespace bootstrap otherwise forces mpl_toolkits to its old
-# system Matplotlib even when the modern DUK venv takes precedence on sys.path.
-# PEP 420 namespace discovery works for both the system and venv interpreters.
-RUN rm -f /usr/lib/python3/dist-packages/matplotlib-*-nspkg.pth \
-          /usr/lib/python3/dist-packages/mpl_toolkits/__init__.py
 USER duk
 
 FROM base AS development

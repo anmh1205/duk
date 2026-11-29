@@ -1,1 +1,1 @@
-"""Control-design algorithms for DUK research simulations."""
+"""Generic state-space control numerics."""

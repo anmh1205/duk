@@ -6,12 +6,10 @@ from xml.etree import ElementTree as ET
 
 import pytest
 
-from duk_core.modeling import load_leg_geometry_json, solve_leg_pose
-from duk_description.kinematic_description import (
-    build_kinematic_description,
-    joint_positions,
-    preview_grounding,
-)
+from duk_core.robot.fourbar import solve_leg_pose
+from duk_core.robot.geometry import load_leg_geometry_json
+from duk_description.kinematic_description import build_kinematic_description
+from duk_description.preview import DISPLAY_LEG_PLANE_SPACING_M
 
 ROOT = next(
     p for p in Path(__file__).resolve().parents if (p / "compose.yaml").exists()
@@ -50,8 +48,8 @@ def point(matrix, value):
     )
 
 
-def urdf_transforms(robot, positions, base_transform):
-    result = {"base_link": base_transform}
+def urdf_transforms(robot):
+    result = {"world": transform()}
     joints = list(robot.findall("joint"))
     while joints:
         count = len(joints)
@@ -74,36 +72,27 @@ def urdf_transforms(robot, positions, base_transform):
                 else (0, 0, 0)
             )
             matrix = multiply(result[parent], transform(xyz, rpy))
-            if joint.get("type") == "continuous":
-                assert joint.find("axis").get("xyz") == "0 -1 0"
-                matrix = multiply(
-                    matrix, transform(rpy=(0, -positions[joint.get("name")], 0))
-                )
+            assert joint.get("type") == "fixed"
             result[child] = matrix
             joints.remove(joint)
         assert len(joints) < count, "URDF must form one connected tree"
     return result
 
 
-@pytest.mark.parametrize("angles", [(75, 75), (78, 95), (105, 80), (120, 110)])
-def test_displayed_links_wheel_and_cut_joint_close_at_each_pose(angles):
+@pytest.mark.parametrize("angle_deg", [75, 90, 105, 120])
+def test_displayed_links_wheel_and_cut_joint_close_at_each_pose(angle_deg):
     geometry = load_leg_geometry_json(CONFIG)
-    urdf, _ = build_kinematic_description(CONFIG)
-    robot = ET.fromstring(urdf)
-    positions = joint_positions(geometry, *(math.radians(a) for a in angles))
-    poses = [solve_leg_pose(geometry, math.radians(a)) for a in angles]
-    ground = preview_grounding(geometry, *poses)
-    matrices = urdf_transforms(
-        robot,
-        positions,
-        transform((0, 0, ground.body_height_mm / 1000), (ground.roll_rad, 0, 0)),
-    )
-    assert len(positions) == 8
-    for side, pose in zip(("left", "right"), poses):
-        expected = {
-            name: tuple(v / 1000 for v in ground.leg_point(pose, side, name))
-            for name in ("A", "B", "C", "D", "O")
-        }
+    robot = ET.fromstring(build_kinematic_description(CONFIG, angle_deg))
+    pose = solve_leg_pose(geometry, math.radians(angle_deg))
+    height = geometry.wheel_radius_m - pose.o[1]
+    matrices = urdf_transforms(robot)
+    assert point(matrices["base_link"], (0, 0, 0)) == pytest.approx((0, 0, height))
+    for side, sign in (("left", 1), ("right", -1)):
+        y = sign * DISPLAY_LEG_PLANE_SPACING_M / 2
+        expected = {}
+        for name in ("A", "B", "C", "D", "O"):
+            x, z = pose.point(name)
+            expected[name] = (x, y, height + z)
         assert point(matrices[side + "_ab_frame"], (0, 0, 0)) == pytest.approx(
             expected["A"], abs=1e-11
         )
@@ -111,16 +100,18 @@ def test_displayed_links_wheel_and_cut_joint_close_at_each_pose(angles):
             expected["B"], abs=1e-11
         )
         assert point(
-            matrices[side + "_carrier_frame"], (geometry.bc_mm / 1000, 0, 0)
+            matrices[side + "_carrier_frame"], (geometry.bc_m, 0, 0)
         ) == pytest.approx(expected["C"], abs=1e-11)
         assert point(
-            matrices[side + "_cd_frame"], (geometry.cd_mm / 1000, 0, 0)
+            matrices[side + "_cd_frame"], (geometry.cd_m, 0, 0)
         ) == pytest.approx(expected["C"], abs=1e-11)
         assert point(matrices[side + "_wheel_frame"], (0, 0, 0)) == pytest.approx(
             expected["O"], abs=1e-11
         )
-        assert ground.ground_gap_mm(pose, side) == pytest.approx(0, abs=1e-10)
-        # Verify the actual visual cylinder endpoints, not just moving frame names.
+        assert matrices[side + "_wheel_frame"][2][3] == pytest.approx(
+            geometry.wheel_radius_m, abs=1e-11
+        )
+        # Verify the actual visual cylinder endpoints, in the cut-loop tree.
         for part, endpoints in (
             ("AB", ("A", "B")),
             ("CD", ("C", "D")),

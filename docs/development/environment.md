@@ -15,7 +15,7 @@ The development Dockerfile is `environment/docker/ros/Dockerfile`.
 
 The base image is the official ROS `${ROS_DISTRO}-ros-base` image. The official ROS image owns the ROS/Ubuntu pairing for the selected distro. DUK adds only project-specific development requirements.
 
-Python research/test dependencies are installed into `/opt/duk-venv` while the image is built. NumPy is intentionally constrained to `>=1.26,<2` while the environment supports ROS distributions whose apt-provided binary Python extensions may still target the NumPy 1.x ABI. The image build copies only the core package metadata/README and creates a minimal temporary package scaffold to resolve the declared extras. Live DUK source is deliberately not baked into the dependency layer. At runtime the bind-mounted workspace source takes precedence through:
+The image installs NumPy, SciPy, pytest and SymPy into `/opt/duk-venv`. NumPy is constrained to `>=1.26,<2` for ROS distributions whose apt-provided binary Python extensions may still target the NumPy 1.x ABI. The build copies the core package metadata and README and creates a temporary package scaffold to resolve the dependencies. At runtime the bind-mounted workspace source takes precedence through the following setting.
 
 ```text
 PYTHONPATH=/workspace/robot/software/core/src
@@ -63,7 +63,7 @@ The core numerical package remains ROS-independent.
 - the selected ROS installation;
 - the DUK virtual environment;
 - required developer commands;
-- NumPy/SciPy/SymPy/Matplotlib availability;
+- NumPy, SciPy and SymPy availability;
 - that `duk_core` resolves from the mounted workspace rather than a stale image copy.
 
 Its full mode additionally runs the DUK linkage example and package tests.

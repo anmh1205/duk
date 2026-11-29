@@ -9,13 +9,27 @@ DUK is a wheel-legged biped robot project. This monorepo is organized to support
 | Full repository structure and artifact ownership | [Repository layout](docs/architecture/repository-layout.md) |
 | Engineering documentation | [Documentation index](docs/README.md) |
 | Robot hardware, software and simulation | [Robot](robot/README.md) |
-| NB1–NB6 simulation workbench with Qt and RViz | [Run and inspect a scenario](applications/operator-dashboard/README.md#bàn-thử-qt-và-rviz) |
-| Numerical models and interactive development | [Robotics core](robot/software/core/README.md) |
+| Floating-base dynamics, four-bar kinematics and LQR numerics | [Robotics core](robot/software/core/README.md) |
+| Static Gazebo and RViz previews | [Preview guide](docs/development/simulation-preview.md) |
 | Scientific work and publications | [Research](research/README.md) |
 | Operator-facing and external applications | [Applications](applications/README.md) |
 | Development and deployment environments | [Environment](environment/README.md) |
 | Maintained utilities and ad hoc scripts | [Tools](tools/README.md) · [Scripts](scripts/README.md) |
 | Contribution and agent guidance | [Contributing](CONTRIBUTING.md) · [AGENTS.md](AGENTS.md) |
+
+## Quick start
+
+From the repository root, install the Python packages, run the synthetic
+free-flight benchmark headless, and open the Qt workbench.
+
+```bash
+python -m pip install -e './robot/software/core[research]' -e ./applications/workbench
+python -m duk_core.experiments run research/benchmarks/dynamics/free_flight_conservation.json
+python -m duk_workbench
+```
+
+The benchmark writes its run bundle under `data/results/`. Open that bundle
+in **So sánh** or **Mô hình**. See the [workbench guide](docs/applications/README.md).
 
 ## Scope
 
