@@ -1,3 +1,5 @@
+from importlib.util import find_spec
+
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose
@@ -5,12 +7,13 @@ from numpy.testing import assert_allclose
 from duk_core.reduced.pendulum import LockedHipPendulum
 from duk_core.reduced.sagittal import SagittalPlant
 
-pytest.importorskip("sympy")
 
-from oracles.planar_lagrangian import NumericPlanarBiped, build_planar_biped_model
-
-
+# Module-level importorskip aborts the whole session under ROS launch_testing,
+# which imports every test module during collection.
+@pytest.mark.skipif(find_spec("sympy") is None, reason="oracle requires sympy")
 def test_symmetric_sagittal_terms_and_rolling_rows_against_oracle(rolling_plant):
+    from oracles.planar_lagrangian import NumericPlanarBiped, build_planar_biped_model
+
     sagittal = SagittalPlant(rolling_plant)
     duk = rolling_plant.duk
     oracle = NumericPlanarBiped(

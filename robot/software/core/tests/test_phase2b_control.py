@@ -1,3 +1,5 @@
+from importlib.util import find_spec
+
 import numpy as np
 import pytest
 from conftest import _REPO
@@ -13,7 +15,9 @@ from duk_core.metrics.registry import benchmark_registry
 from duk_core.robot.coordinates import ReducedState
 from duk_core.simulation.loop import Observation
 
-pytest.importorskip("osqp")
+# A skip mark, not module-level importorskip: ROS launch_testing imports every
+# test module during collection and would abort the whole session.
+pytestmark = pytest.mark.skipif(find_spec("osqp") is None, reason="requires osqp")
 
 _RECOVERY = _REPO / "research/benchmarks/balancing/lean_recovery_lqr_vs_wbc.json"
 
