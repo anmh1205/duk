@@ -22,10 +22,9 @@ _POSITIVE = {"g_m_s2"} | {
     key for name in BODIES for key in (f"m_{name}_kg", f"I_{name}_kg_m2")
 }
 _NONNEGATIVE = {
-    key
-    for side in SIDES
-    for key in (f"b_q_{side}_N_m_s", f"b_w_{side}_N_m_s", f"mu_{side}")
+    key for side in SIDES for key in (f"b_q_{side}_N_m_s", f"b_w_{side}_N_m_s")
 }
+_LEGACY_FRICTION = {"mu_L", "mu_R"}
 _SIGNED = (
     {"c_body_x_m", "c_body_z_m"}
     | {key for side in SIDES for key in (f"a_{side}_x_m", f"a_{side}_z_m")}
@@ -64,11 +63,17 @@ class ParameterSet:
         expected = _POSITIVE | _NONNEGATIVE | _SIGNED
         if missing := expected - self.planar.keys():
             raise ValueError(f"Missing planar parameters: {', '.join(sorted(missing))}")
-        planar = {key: _number(value) for key, value in self.planar.items()}
+        # The plant takes friction from the scenario. Keep numeric legacy
+        # values available to callers that inspect or bind the old planar data.
+        planar = {
+            key: _number(value)
+            for key, value in self.planar.items()
+            if key not in _LEGACY_FRICTION or value is not None
+        }
         for key in _POSITIVE:
             if planar[key] <= 0:
                 raise ValueError(f"{key} must be positive")
-        for key in _NONNEGATIVE:
+        for key in _NONNEGATIVE | _LEGACY_FRICTION.intersection(planar):
             if planar[key] < 0:
                 raise ValueError(f"{key} must be nonnegative")
         lateral = tuple(map(_number, self.lateral_mounts_m))

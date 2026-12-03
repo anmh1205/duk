@@ -1,6 +1,8 @@
 """DUK forward dynamics in reduced and cut-joint coordinates."""
 
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from functools import cached_property, partial
 from typing import Literal
 
 import numpy as np
@@ -11,7 +13,7 @@ from ..constraints.reduction import reduce_terms
 from ..contact.laws import CompliantContact
 from ..contact.rigid import ContactFeasibility, RigidContact
 from ..contact.terrain import Terrain
-from ..contact.wheel import wheel_contact
+from ..contact.wheel import UndefinedWheelContact, wheel_contact
 from ..multibody.algorithms import (
     crba,
     forward_kinematics,
@@ -55,16 +57,28 @@ class PowerTerms:
     loop: float
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class PlantOutput:
     a: np.ndarray
     contact_forces: np.ndarray
     loop_forces: np.ndarray | None
-    gaps: np.ndarray
-    slip_velocities: np.ndarray
     power: PowerTerms
     feasibility: ContactFeasibility | None
     loop_residual: np.ndarray | None
+    _observe: Callable = field(repr=False, compare=False)
+
+    @cached_property
+    def contact_observables(self):
+        """The gap, tangential speed and validity arrays in left/right order."""
+        return self._observe()
+
+    @property
+    def gaps(self):
+        return self.contact_observables[0]
+
+    @property
+    def slip_velocities(self):
+        return self.contact_observables[1]
 
 
 class DukPlant:
@@ -142,7 +156,12 @@ class DukPlant:
         )
 
     def terms(
-        self, q: np.ndarray, v: np.ndarray, f_ext: WorldWrench | None = None
+        self,
+        q: np.ndarray,
+        v: np.ndarray,
+        f_ext: WorldWrench | None = None,
+        *,
+        observe_inactive: bool = True,
     ) -> PlantTerms:
         """Evaluate dynamics, contact kinematics and external generalized load."""
         model = self.duk.model
@@ -153,13 +172,23 @@ class DukPlant:
         mass = crba(model, full_q)
         bias = nonlinear_effects(model, full_q, full_v)
         actuation = self.duk.S
-        fk = forward_kinematics(model, full_q, full_v)
-        wheels = [
-            wheel_contact(model, fk, wheel, terrain=self.terrain)
-            for wheel in self.duk.wheels
-        ]
-        J = np.stack([wheel.contact_jacobian for wheel in wheels])
-        jdot = np.stack([wheel.contact_bias for wheel in wheels])
+        active = self._active_wheels()
+        fk = (
+            forward_kinematics(model, full_q, full_v)
+            if observe_inactive or any(active) or f_ext is not None
+            else None
+        )
+        J = np.zeros((2, 3, model.nv))
+        jdot = np.zeros((2, 3))
+        gaps, speeds = np.zeros(2), np.zeros((2, 3))
+        for i, required in enumerate(active):
+            if not (required or observe_inactive):
+                continue
+            geometry = wheel_contact(
+                model, fk, self.duk.wheels[i], terrain=self.terrain
+            )
+            J[i], jdot[i] = geometry.contact_jacobian, geometry.contact_bias
+            gaps[i], speeds[i] = geometry.gap, geometry.velocity
         external = np.zeros(model.nv)
         if f_ext is not None:
             wrench = np.asarray(f_ext.wrench, dtype=float)
@@ -184,8 +213,8 @@ class DukPlant:
             external,
             J,
             jdot,
-            np.array([wheel.gap for wheel in wheels]),
-            np.stack([wheel.velocity for wheel in wheels]),
+            gaps,
+            speeds,
             loops,
             float(model.damping @ full_v**2),
         )
@@ -198,7 +227,12 @@ class DukPlant:
         tau: np.ndarray,
         f_ext: WorldWrench | None = None,
     ) -> PlantOutput:
-        terms = self.terms(q, v, self.disturbance if f_ext is None else f_ext)
+        terms = self.terms(
+            q,
+            v,
+            self.disturbance if f_ext is None else f_ext,
+            observe_inactive=False,
+        )
         tau = np.asarray(tau, dtype=float)
         if tau.shape != (terms.actuation.shape[1],) or not np.isfinite(tau).all():
             raise ValueError("Expected finite hip L/R and wheel L/R torques")
@@ -253,16 +287,52 @@ class DukPlant:
             dissipation,
             float(loop_force @ (loops.G @ v)) if loops is not None else 0.0,
         )
+        gaps, slip = terms.gaps, speed[:, :2]
+        active = self._active_wheels()
+        q_obs, v_obs = (
+            (None, None)
+            if all(active)
+            else (np.array(q, copy=True), np.array(v, copy=True))
+        )
         return PlantOutput(
             a,
             forces,
             loop_force,
-            terms.gaps,
-            speed[:, :2],
             power,
             report,
             loops.g if loops is not None else None,
+            partial(
+                self._complete_observables,
+                q_obs,
+                v_obs,
+                gaps,
+                slip,
+                active,
+                self.terrain,
+            ),
         )
+
+    def _active_wheels(self):
+        if isinstance(self.contact, RigidContact):
+            return tuple(mode != "inactive" for mode in self.contact.active_set)
+        return True, True
+
+    def _complete_observables(self, q, v, gaps, slip, active, terrain):
+        valid = np.ones(2, dtype=bool)
+        if all(active):
+            return gaps, slip, valid
+        fk = forward_kinematics(self.duk.model, *self.to_full(q, v))
+        for i, required in enumerate(active):
+            if not required:
+                try:
+                    wheel = wheel_contact(
+                        self.duk.model, fk, self.duk.wheels[i], terrain=terrain
+                    )
+                except UndefinedWheelContact:
+                    valid[i] = False
+                else:
+                    gaps[i], slip[i] = wheel.gap, wheel.velocity[:2]
+        return gaps, slip, valid
 
     def energy(self, q: np.ndarray, v: np.ndarray) -> float:
         """Total kinetic, gravitational and compliant spring energy in joules."""

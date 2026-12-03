@@ -9,6 +9,8 @@ from itertools import product
 from pathlib import Path
 from types import MappingProxyType
 
+from ..simulation.loop import last_control_time
+
 
 def _fail(path, message):
     raise ValueError(f"{path}: {message}")
@@ -473,11 +475,12 @@ def _check_scenario(data, path):
             )
         if ctl in ("balance_lqr", "supervisor") and data["terrain"]["name"] != "flat":
             _fail(f"{path}.terrain.name", "balance LQR requires flat terrain")
+    last_tick = last_control_time(data["duration"], data["control_period"])
     for i, entry in enumerate(data.get("schedule", [])):
         field = entry["field"]
         where = f"{path}.schedule[{i}]"
-        if entry["time"] >= data["duration"]:
-            _fail(f"{where}.time", "must precede the run end")
+        if entry["time"] > last_tick:
+            _fail(f"{where}.time", "no eligible control tick before the run end")
         if (
             (field.startswith("sensors.") and sensors != "synthetic")
             or (field == "controller.target_speed" and ctl != "balance_lqr")
@@ -580,13 +583,24 @@ _experiment_schema = _object(
         "seeds": _array(_seed, minimum=1),
     },
     {
-        "variants": _array(_object({"name": _text, "overrides": lambda *_: None})),
+        "variants": _array(
+            _object(
+                {"name": _text, "overrides": lambda *_: None},
+                {"acceptance": lambda *_: None},
+            )
+        ),
         "sweeps": _array(
             _object({"path": _text, "values": _array(lambda *_: None, minimum=1)})
         ),
         "refinement_steps": _refinement,
         "metric_settings": _object(
-            {}, {"lean_threshold": _positive, "tracking_target": _number}
+            {},
+            {
+                "lean_threshold": _positive,
+                "tracking_target": _number,
+                "drive_slip_threshold": _positive,
+                "refinement_state_error": _enum("endpoint", "trajectory_max"),
+            },
         ),
         "status": _enum("synthetic_research_only"),
     },
@@ -654,6 +668,13 @@ class ExperimentSpec:
             "metric_settings", {}
         ):
             _fail(f"{root}.metric_settings.lean_threshold", "required by settling_time")
+        if {"drive_onset_rejection_delay", "drive_slip_updates"}.intersection(
+            data["metrics"]
+        ) and "drive_slip_threshold" not in data.get("metric_settings", {}):
+            _fail(
+                f"{root}.metric_settings.drive_slip_threshold",
+                "required by drive slip metrics",
+            )
         for field in ("seeds", "metrics"):
             if len(set(data[field])) != len(data[field]):
                 _fail(f"{root}.{field}", "duplicate entries")
@@ -675,6 +696,13 @@ class ExperimentSpec:
             ):
                 _fail(f"{path}.name", "expected a unique filename-safe name")
             names.add(name)
+            if "acceptance" in variant:
+                _record(
+                    variant["acceptance"],
+                    f"{path}.acceptance",
+                    {},
+                    dict.fromkeys(data["metrics"], _threshold),
+                )
             overrides = variant["overrides"]
             if not isinstance(overrides, dict) or not overrides:
                 _fail(f"{path}.overrides", "expected a nonempty object of field paths")
@@ -748,6 +776,16 @@ class ExperimentSpec:
                             candidate, base_dir=self.base_dir, path=path
                         ),
                     )
+
+    def acceptance_for(self, case):
+        """Resolve base bounds plus any per-metric bounds for the variant."""
+        variant_name = case.partition("--sweep-")[0]
+        baseline = dict(self.data["acceptance"])
+        for variant in self.data.get("variants", ()):
+            if variant["name"] == variant_name:
+                baseline.update(variant.get("acceptance", {}))
+                break
+        return baseline
 
 
 def read_spec_json(path):

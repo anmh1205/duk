@@ -76,15 +76,23 @@ Coulomb friction with magnitude `μ N tanh(‖v_t‖/s)`, directed against slip.
 The law reports dissipated power after normal-force clipping. Energy balance
 holds within a horizontal patch.
 
+The scenario supplies the left/right friction coefficients. A scheduled
+`plant.friction` assignment replaces those coefficients at its control tick.
+Legacy `mu_L` and `mu_R` entries in physical parameter fixtures are optional.
+Numeric entries remain available to readers of the legacy planar data.
+They have no effect on plant friction.
+
 `RigidContact` takes declared modes in left/right order. Rolling fixes all
 three contact acceleration components. Sliding fixes the normal acceleration
 and applies Coulomb friction along the negative slip direction. With positive
 friction the sliding direction requires nonzero slip. The cut-joint solver
 includes the loop acceleration rows in the same system. Redundant rows can
-give nonunique reactions, so the least-squares solve reports the rank and
-residuals along with the returned normal and friction margins. Sustained
-contact starts from compatible positions and velocities. The caller declares
-mode changes, and impact handling is outside this phase.
+give nonunique reactions. When the least-squares split fails a cone check,
+the solver searches the reaction null space by projection before accepting
+or rejecting the split. The report includes the ranks, equation residuals,
+normal margins and circular-cone margins. Sustained contact starts from
+compatible positions and velocities. The caller declares mode changes,
+and impact handling is outside this phase.
 
 `DukPlant` exposes accelerations, gaps, tangential slip, contact forces, power
 and energy in either formulation. Its manifold methods delegate to the
@@ -97,6 +105,13 @@ forces subject to circular Coulomb cones. Static equilibrium places the CoM
 above a common axle on flat ground and solves for hip torques with zero wheel
 torque.
 
+The acceleration solve skips inactive rigid wheels and computes their
+gaps and slip only on access. At a vertical axle the inactive disk has no
+unique support point or heading. The trace sets `contact_geometry_valid`
+false for that wheel, with zeros in its gap and slip slots. Contact metrics
+exclude unavailable samples. Active wheel dynamics still require defined
+contact geometry.
+
 ## Integration and sampled simulation
 
 Semi-implicit Euler advances the rates before applying the configuration
@@ -107,16 +122,33 @@ componentwise, with absolute and relative tolerances. It returns the accepted
 step length and the next proposal. All schemes hold the command across stages
 and adaptive retries.
 
+If a rigid-contact stage or endpoint is infeasible, the integrator raises
+`InfeasibleContactStep` with the failing evaluation time and feasibility
+report. The sampled loop terminates with `contact_infeasible` and discards
+the proposed step. The `contact_feasibility` channel records the report at
+each sampled rigid state. A terminal event records the failed report at
+its evaluation time, attached to the last recorded state. A command that
+fails at a control tick terminates at that tick. For these runs the runner
+records requested metrics as undefined and every acceptance bound fails.
+A failed refinement run terminates its study and retains the failed trace.
+
 Scalar events, including gap crossings and lean thresholds, are bracketed
 at accepted step endpoints and localized by bisection with the held command.
 A step can miss crossings that leave both endpoints on the same side.
 Refinement studies report errors against the finest run for pose, velocity,
-energy, event time and peak slip, with orders for successive halvings where
-both errors are nonzero.
+energy, event time and peak slip. Use `refinement_state_error: trajectory_max`
+to compare the pose and rate histories on the nested sample grid. The default
+compares endpoints. A reported order requires two consecutive positive
+adjacent log-ratios within 0.5 of each other, before the finest reference
+ratio. An RK4 stability check can also report the maximum amplification
+of damped modes of the initial held-command linearization for each step.
+An unstable step suppresses the study order.
 
 The sampled loop holds each controller command from its tick to the next
 tick or termination. Scheduled assignments apply before sensing at the first
 control tick at or after the requested time. The trace records both times.
+Scenario validation rejects requests whose first eligible tick would be at
+or after the run end. Live edits also require an unprocessed eligible tick.
 Sensor models take caller-supplied parameters and explicit seeds. They report
 torso angular rate and specific force in torso axes, and hip and relative
 wheel-spin encoder readings in joint coordinates. Observations contain
@@ -148,8 +180,10 @@ from the same tree.
 
 `BalanceLQR` discretizes the pendulum model at the mean observed hip angle.
 The optional gain table clamps at its endpoints and interpolates within them.
-The balance state uses heading-projected axle position and velocity, torso pitch
-relative to the WIP upright, and pitch rate. Static inverse dynamics supplies
+Position hold stores the axle midpoint in world coordinates at the first
+valid observation and projects its relative displacement onto the current
+heading. The other balance states are heading-projected axle velocity, torso
+pitch relative to the WIP upright, and pitch rate. Static inverse dynamics supplies
 the hip feedforward torque at the reference posture. Hip PD and wheel LQR
 commands are clipped to the declared actuator limits, with requested and
 applied torques in the report.
@@ -174,9 +208,11 @@ even when the controlled plant uses compliance.
 
 Weighted mode optimizes the acceleration tasks together. Hierarchical mode
 solves each priority with OSQP and locks the unweighted attained components
-of higher levels by equality or within a declared box. The report records
-solver statuses, elapsed time, task residuals and post-solve constraint
-violations. A failed whole-body solve emits an explicit status and a zero
+of higher levels by equality or within a declared box. Each nonzero level
+objective is normalized. The solver checks primal feasibility, stationarity
+and dual complementarity before locking its output. The report records
+solver statuses, elapsed time, task residuals and post-solve violations.
+A failed whole-body solve emits an explicit status and a zero
 standalone command. The supervisor holds the last successful command during
 brief failures and switches to LQR after the configured failure count. It
 keeps evaluating WBC during fallback and returns after the configured count
@@ -187,6 +223,11 @@ of consecutive successes.
 The sensor packets contain torso gyro and specific force, joint position
 and rate, and optional binary contact switches. In the synthetic sensor
 model the switches use a declared threshold on simulated normal force.
+The sampled synthetic IMU also sends the preceding interval's angular
+increment and specific-force impulse as rates in midpoint torso axes, with
+the declared sample noise and bias. The EKF uses this interval sample to
+propagate across the command held during that interval. Instantaneous
+samples still describe the tick and keep their existing timestamp semantics.
 The complementary filter integrates gyro and acceleration, corrects roll
 and pitch with the gravity direction under a specific-force magnitude gate,
 and corrects velocity using the wheel contact-point residual when rolling
@@ -196,10 +237,12 @@ The EKF uses a right-multiplicative SO(3) attitude error, world velocity,
 and body-frame gyro and accelerometer biases. The 12-dimensional covariance
 is propagated with the IMU and bias noise. The wheel update uses the encoder
 and gyro rates with the same disk-support Jacobians as the plant. It treats
-zero material-point velocity as a pseudo-measurement and rejects contacts
-whose predicted tangential speed exceeds the slip gate. The correction uses
+zero material-point velocity as a pseudo-measurement. Its slip gate uses
+the smaller of the configured threshold and three wheel-noise standard
+deviations. Accepted residual tangential velocity adds uncertainty along
+its direction in the contact measurement covariance. The correction uses
 body axes, the Joseph covariance update and a tangent-space reset. During
-a missing IMU packet it holds the last available sample with increased
+IMU dropout the EKF extrapolates the last available IMU input with increased
 process uncertainty. Missing encoders suppress the rolling update and the
 reduced state output.
 
@@ -217,10 +260,11 @@ from the recorded plant trace.
 
 A version 1 scenario declares the model and formulation, input-file paths,
 terrain, initial state, contact law, integration and control settings,
-observations, duration and optional scheduled changes and events. Paths
-are relative to the input file and resolved in each bundle. A version 1
+observations, duration and optional scheduled changes and events. The loader
+resolves relative paths against the input file. A version 1
 experiment adds the research question, baseline, variants, Cartesian
-field sweeps, seeds, metric names and acceptance bounds. Scheduled fields
+field sweeps, seeds, metric names and acceptance bounds. A variant may
+add or replace per-metric bounds for its cases. Scheduled fields
 apply at control ticks and the trace records requested and effective times.
 Touchdown and lean events are localized on bracketed integration steps.
 
@@ -235,11 +279,24 @@ PYTHONPATH=robot/software/core/src python -m duk_core.experiments report data/re
 
 `run` evaluates the baseline for the declared seeds. `sweep` also evaluates
 variants and sweep combinations. `convergence` evaluates fixed steps against
-the finest run and preserves that run's trace. Each bundle has `spec.json`,
-`provenance.json`, `trace.npz` and `metrics.json`. Provenance records the
-available git revision and dirty status, the input hashes, package versions,
-platform and seed. CLI output defaults to `data/results/<spec name>/`.
-Bundle directories must be new or empty.
+the finest run and preserves that run's trace when integration completes.
+Version 2 bundles contain `spec.json`, `provenance.json`, `trace.npz`,
+`metrics.json`, `evaluation.json`, and the hashed files under `inputs/`.
+Provenance records the available git revision and dirty status, input hashes,
+the loaded fixture's parameter status, package versions, platform and seed.
+`evaluation.json` stores resolved metric settings, the case's acceptance
+bounds and per-metric verdicts. The CLI `report` command displays the saved
+verdicts and bounds.
+
+`RunBundle.load(directory)` verifies the embedded inputs against their recorded
+hashes. Use `bundle.rebuild_plant()` for model inspection or
+`bundle.resolved_spec` to run the scenario using the embedded files.
+`bundle.resolved_input_paths` exposes those verified paths. The original
+resolved scenario remains available as `bundle.spec` for inspection. Legacy
+four-file bundles can still open their recorded results when the scenario
+passes current validation. They need the original inputs for model rebuild.
+CLI output defaults to
+`data/results/<spec name>/`. Bundle directories must be new or empty.
 
 Mechanics metrics summarize energy drift, loop closure, contact force
 extrema, penetration and peak slip. Control metrics include lean settling
@@ -247,8 +304,10 @@ time, peak lean and roll, effort, tracking error, saturation, QP failures
 and fallback time. RMS integrates squared signals on the actual sample
 grid, using held commands and piecewise-linear state errors. Estimator
 metrics include SO(3) orientation and world velocity RMSE and tangent-space
-NEES. Refinement reports errors at each prescribed step and observed adjacent
-orders where defined.
+NEES. A singular covariance at any sampled estimate makes the NEES summary
+undefined. The drive-slip measures use the recorded torque-change time,
+contact forces and slip to check the first rejection and count slipping
+contacts that still received rolling updates.
 
 ## Verification
 
@@ -271,11 +330,13 @@ PYTHONPATH=robot/software/core/src python -m pytest -q robot/software/core/tests
 | [Contact and plant](../../robot/software/core/tests/test_contact_phase2a.py) | Step patch selection and contact-frame velocity and bias, unilateral and isotropic force laws, lossless and damped drop energy, flat static stance in both formulations, sliding and inverse cone limits, named-frame disturbance power, driven rolling, and a 0.3 s comparison of wheel and torso poses and passive CD moments. Parameters are synthetic. |
 | [Integration, events and convergence](../../robot/software/core/tests/test_integrators.py) | Free-flight orders near one and four for Euler and RK4, adaptive embedded error and endpoint agreement, touchdown localization with fixed and adaptive methods, and scalar refinement metrics. |
 | [Sampled simulation](../../robot/software/core/tests/test_sampled_loop.py) | Command hold within ticks for fixed and adaptive runs, schedule timing, JSON and NPZ round trips, explicit truth labelling, seeded sensor observations, terminal events and cut-joint loop residuals. |
+| [SimulationSession](../../robot/software/core/tests/test_simulation_session.py) | Stepped and batch equivalence, paused edits and their effective tick, rejection when no edit tick remains, and cancellation at the last completed tick. |
 | [Reduced views](../../robot/software/core/tests/test_reduced_views.py) | Symmetric sagittal mass, bias, actuation, gaps and rolling rows against the planar Lagrangian oracle. The numerical and closed-form WIP linearizations agree at two synthetic hip angles and each upright has one positive pole and rank-four controllability. |
 | [Control numerics](../../robot/software/core/tests/test_control_numerics.py) | Zero-order hold, Riccati solutions, finite differences, weight validation and rejection of unstabilizable plants or unstable closed loops. |
 | [Phase 2b control](../../robot/software/core/tests/test_phase2b_control.py) | Static inverse-dynamics torque agreement, active friction limits, weighted versus strict priority, hard-task infeasibility, finite-difference task bias, supervisor transitions, and compliant lean recovery with truth-labelled observations. |
 | [Phase 2b estimation](../../robot/software/core/tests/test_phase2b_estimation.py) | Ensemble NEES against chi-square bounds, gyro and vertical accelerometer bias convergence, yaw covariance growth through dropout, and rejection of encoder-injected and drive-induced slip. |
 | [Phase 2b experiments](../../robot/software/core/tests/test_phase2b_experiments.py) | Validation of all seven specs, end-to-end free-flight and formulation agreement runs, portable bundle round trips, and time-weighted metrics on a nonuniform grid. |
+| [Core audit regressions](../../robot/software/core/tests/test_core_audit_regressions.py) | Infeasible lift-off, rigid reaction splitting, vertical-axle free flight, local RK4 stability and asymptotic order, scaled HQP and solver failure, translated position hold, dynamic NEES and slip timing, singular covariance, schedule validation, friction ownership and relocatable acceptance evidence. Runs the checked-in touchdown and rolling specs against their bounds. The rolling sweep is marked `slow`. |
 | [Layer dependencies](../../robot/software/core/tests/test_architecture.py) | Each package uses only its declared dependencies. The executable composes the runner and metrics registry. The library runner receives metrics through its registry. |
 
 The sagittal oracle uses `η = (x, z, θ, q_L, q_R, φ_L, φ_R)`. The comparison sets the base position to `(x, 0, z)`, uses rotation `θ` about `−y`, and samples configurations at equal left and right hip angles. The lift still includes independent hip columns and wheel columns. The oracle uses absolute CCW spin, so `ψ_i = φ_i − θ − β(q_i)` and `ψ̇_i = φ̇_i − θ̇ − β′(q_i) q̇_i`. The base translation rate maps to torso axes with `Rᵀ`, and the angular rate maps to `(0, −θ̇, 0)`. The test projects mass, gravity, bias and actuation into these seven coordinates and includes the time derivative of the sagittal velocity lift in the bias comparison.

@@ -4,7 +4,7 @@ import json
 import re
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -31,8 +31,8 @@ from duk_core.experiments.schema import (
     thaw,
 )
 
-from .i18n import literal, number, tr
-from .widgets import buttons, diff, json_text
+from .i18n import diagnostic, literal, number, show_diagnostic, tr
+from .widgets import buttons, diff, fit_columns, json_text
 
 MISSING = object()
 CHECKED = Qt.CheckState.Checked
@@ -68,7 +68,9 @@ class ScheduleTable(QWidget):
         self.table = QTableWidget(0, len(self.fields))
         self.table.setHorizontalHeaderLabels([tr(field) for field in self.fields])
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.table.horizontalHeader().setStretchLastSection(True)
+        fit_columns(self.table.horizontalHeader())
+        for column, field in enumerate(self.fields):
+            self.table.horizontalHeaderItem(column).setToolTip(field)
         self.table.setMinimumHeight(135)
         self.empty = entries is MISSING
         self.invalid = (
@@ -78,7 +80,14 @@ class ScheduleTable(QWidget):
         )
         self.original = {}
         layout = QVBoxLayout(self)
-        layout.addLayout(buttons(("add", self.add), ("remove", self.remove)))
+        layout.addLayout(
+            buttons(
+                ("add", self.add),
+                ("remove", self.remove),
+                ("move_up", lambda: self.move_row(-1)),
+                ("move_down", lambda: self.move_row(1)),
+            )
+        )
         layout.addWidget(self.table)
         for entry in entries if isinstance(entries, list) else ():
             self.add(entry)
@@ -97,14 +106,16 @@ class ScheduleTable(QWidget):
                 widget = QComboBox()
                 widget.addItem("—", MISSING)
                 for choice in descriptor["choices"]:
-                    widget.addItem(choice, choice)
+                    widget.addItem(tr(choice), choice)
+                    widget.setItemData(
+                        widget.count() - 1, choice, Qt.ItemDataRole.ToolTipRole
+                    )
                 if value is not MISSING and widget.findData(value) == -1:
                     widget.addItem(str(value), value)
                 widget.setCurrentIndex(widget.findData(value))
                 self.table.setCellWidget(row, column, widget)
             else:
                 self.table.setItem(row, column, QTableWidgetItem(value_text(value)))
-        self.table.resizeColumnsToContents()
         self.table.setCurrentCell(row, 0)
 
     def remove(self):
@@ -116,6 +127,31 @@ class ScheduleTable(QWidget):
                 for index, entry in self.original.items()
                 if index != row
             }
+
+    def move_row(self, direction):
+        row = self.table.currentRow()
+        other = row + direction
+        if row < 0 or not 0 <= other < self.table.rowCount():
+            return
+        for column in range(len(self.fields)):
+            if widget := self.table.cellWidget(row, column):
+                adjacent = self.table.cellWidget(other, column)
+                value = widget.currentData()
+                selected = adjacent.currentData()
+                for combo, choice in ((widget, selected), (adjacent, value)):
+                    if combo.findData(choice) < 0:
+                        combo.addItem(str(choice), choice)
+                    combo.setCurrentIndex(combo.findData(choice))
+            else:
+                first = self.table.takeItem(row, column)
+                second = self.table.takeItem(other, column)
+                self.table.setItem(row, column, second)
+                self.table.setItem(other, column, first)
+        self.original = {
+            (other if index == row else row if index == other else index): entry
+            for index, entry in self.original.items()
+        }
+        self.table.setCurrentCell(other, self.table.currentColumn())
 
     def data(self):
         if self.empty:
@@ -191,7 +227,9 @@ class FormNode:
                 if self.kind == "text" and isinstance(value, str)
                 else value_text(value)
             )
-            self.editor.setToolTip(tr("literal_hint") if self.kind != "text" else path)
+            self.editor.setToolTip(
+                f"{path} · {tr('literal_hint')}" if self.kind != "text" else path
+            )
             self.editor.textEdited.connect(self.include)
             self.form.tree.setItemWidget(self.item, 1, self.editor)
         if self.kind == "array" and self.editor is None:
@@ -223,7 +261,13 @@ class FormNode:
         if len(choices) > 1 or not self.descriptor.get("required", True):
             combo.addItem("—", MISSING)
         for choice in choices:
-            combo.addItem(tr(str(choice)), choice)
+            key = str(choice).lower() if isinstance(choice, bool) else str(choice)
+            if choice == "step" and self.path.endswith(".terrain.name"):
+                key = "terrain_step"
+            combo.addItem(tr(key), choice)
+            combo.setItemData(
+                combo.count() - 1, str(choice), Qt.ItemDataRole.ToolTipRole
+            )
         if value is not MISSING and combo.findData(value) < 0:
             combo.addItem(str(value), value)
         if value is not MISSING:
@@ -335,8 +379,8 @@ class SchemaForm(QWidget):
         super().__init__()
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels([tr("field"), tr("value"), tr("error")])
-        self.tree.setColumnWidth(0, 275)
-        self.tree.setColumnWidth(1, 260)
+        fit_columns(self.tree.header())
+        self.tree.setUniformRowHeights(True)
         layout = QVBoxLayout(self)
         layout.addLayout(buttons(("add", self.add), ("remove", self.remove)))
         layout.addWidget(self.tree)
@@ -429,7 +473,8 @@ class SchemaForm(QWidget):
             try:
                 parent.remove(node)
             except ValueError as exc:
-                self.route_error(str(exc))
+                issue = diagnostic(str(exc), "invalid_spec")
+                self.route_error(issue.path, issue.summary)
 
     def data(self):
         data = self.root.value()
@@ -439,28 +484,28 @@ class SchemaForm(QWidget):
             scenario["schedule"] = entries
         return data
 
-    def route_error(self, message):
+    def route_error(self, path="", summary=""):
         for node in self.nodes.values():
             node.item.setText(2, "")
             node.item.setToolTip(2, "")
         self.schedule.setToolTip("")
-        if not message:
+        if not path:
             return None
-        path = message.split(":", 1)[0]
         if path == self.schedule.path or path.startswith(self.schedule.path + "["):
             self.schedule.focus_error(path)
-            self.schedule.setToolTip(message)
+            self.schedule.setToolTip(f"{path} · {summary}")
             return path
         while path:
             if path in self.nodes:
                 node = self.nodes[path]
-                node.item.setText(2, message)
-                node.item.setToolTip(2, message)
+                node.item.setText(2, summary)
+                node.item.setToolTip(2, f"{path} · {summary}")
                 item = node.item
                 while item.parent() is not None:
                     item = item.parent()
                     item.setExpanded(True)
                 self.tree.setCurrentItem(node.item)
+                self.tree.scrollToItem(node.item)
                 if node.editor is not None:
                     node.editor.setFocus()
                 return node.path
@@ -493,6 +538,8 @@ def resolved_dict(spec):
 
 
 class ScenarioEditor(QWidget):
+    configured = Signal()
+
     def __init__(self, root, hub):
         super().__init__()
         self.root = Path(root)
@@ -500,12 +547,21 @@ class ScenarioEditor(QWidget):
         self.base_dir = self.root
         self.template_data = None
         self.revision = 0
+        self.preview_stale = False
         self.form = SchemaForm()
         self.templates = QComboBox()
-        self.templates.addItem(tr("template"), None)
+        self.templates.addItem(tr("select_template"), None)
+        self.template_hint = QLabel(tr("pick_template"))
+        self.template_hint.setBuddy(self.templates)
+        self.template_hint.setStyleSheet("font-weight: bold")
         benchmark_dir = self.root / "research" / "benchmarks"
         for path in sorted(benchmark_dir.rglob("*.json")):
-            self.templates.addItem(str(path.relative_to(benchmark_dir)), path)
+            self.templates.addItem(tr(path.stem), path)
+            self.templates.setItemData(
+                self.templates.count() - 1,
+                str(path.relative_to(benchmark_dir)),
+                Qt.ItemDataRole.ToolTipRole,
+            )
         self.templates.activated.connect(
             lambda: self.open_path(self.templates.currentData(), template=True)
         )
@@ -513,6 +569,7 @@ class ScenarioEditor(QWidget):
         self.status.setWordWrap(True)
         self.preview, self.difference = QPlainTextEdit(), QPlainTextEdit()
         tabs = QTabWidget()
+        tabs.tabBar().setElideMode(Qt.TextElideMode.ElideRight)
         for key, edit in (
             ("resolved", self.preview),
             ("template_diff", self.difference),
@@ -522,9 +579,9 @@ class ScenarioEditor(QWidget):
         split = QSplitter()
         split.addWidget(self.form)
         split.addWidget(tabs)
-        split.setStretchFactor(0, 3)
-        split.setStretchFactor(1, 2)
+        split.setSizes([560, 270])
         layout = QVBoxLayout(self)
+        layout.addWidget(self.template_hint)
         layout.addWidget(self.templates)
         layout.addLayout(
             buttons(
@@ -535,8 +592,20 @@ class ScenarioEditor(QWidget):
                 ("validate", self.validate),
             )
         )
+        self.preview_notice = QLabel(tr("stale_preview"))
+        self.preview_notice.setWordWrap(True)
+        self.preview_notice.hide()
+        layout.addWidget(self.preview_notice)
         layout.addWidget(split)
         layout.addWidget(self.status)
+        QTimer.singleShot(0, self.templates.setFocus)
+
+    def set_preview_stale(self, stale):
+        self.preview_stale = stale
+        self.preview_notice.setVisible(stale)
+
+    def mark_configured(self):
+        self.configured.emit()
 
     def blank(self, kind):
         self.revision += 1
@@ -548,6 +617,8 @@ class ScenarioEditor(QWidget):
         self.preview.clear()
         self.difference.clear()
         self.status.clear()
+        self.set_preview_stale(False)
+        self.mark_configured()
 
     def open_dialog(self):
         path, _ = QFileDialog.getOpenFileName(
@@ -561,13 +632,13 @@ class ScenarioEditor(QWidget):
             return
         self.revision += 1
         revision = self.revision
-        self.status.setText(tr("running"))
+        self.status.setText(tr("loading_config"))
         self.form.setEnabled(False)
 
         def read(_):
             data = read_spec_json(path)
             if not isinstance(data, dict):
-                raise ValueError(tr("invalid_value"))
+                raise ValueError("expected an object")
             return data
 
         def receive(data):
@@ -581,6 +652,7 @@ class ScenarioEditor(QWidget):
             self.base_dir = path.parent
             self.form.set_data(data, kind)
             self.form.setEnabled(True)
+            self.mark_configured()
             self.template_data = None
             self.preview.clear()
             self.difference.clear()
@@ -591,27 +663,29 @@ class ScenarioEditor(QWidget):
         def show_read_error(error):
             if revision == self.revision:
                 self.form.setEnabled(True)
-                self.show_error(error, revision)
+                self.show_error(error, revision, fallback="load_error")
 
         self.hub.task(read, result=receive, error=show_read_error)
 
-    def validate(self, callback=None):
+    def validate(self, callback=None, *, on_error=None):
         if not self.form.isEnabled():
+            if on_error is not None:
+                on_error(diagnostic("", "loading_config"))
             return
         try:
             data = self.form.data()
         except ValueError as exc:
             self.revision += 1
-            self.show_error(str(exc), self.revision)
+            self.show_error(str(exc), self.revision, on_error=on_error)
             return
-        self.validate_data(data, callback=callback)
+        self.validate_data(data, callback=callback, on_error=on_error)
 
-    def validate_data(self, data, *, template=False, callback=None):
+    def validate_data(self, data, *, template=False, callback=None, on_error=None):
         self.revision += 1
         revision = self.revision
         base_dir, template_data = self.base_dir, self.template_data
         constructor = ExperimentSpec if self.form.kind == "experiment" else ScenarioSpec
-        self.status.setText(tr("running"))
+        self.status.setText(tr("validating"))
 
         def resolve(cancellation):
             def check_cancelled():
@@ -643,19 +717,25 @@ class ScenarioEditor(QWidget):
                 self.preview.setPlainText(preview)
                 self.difference.setPlainText(difference)
                 self.status.setText(tr("valid"))
+                self.set_preview_stale(False)
             if callback is not None:
                 callback(spec)
 
         self.hub.task(
             resolve,
             result=receive,
-            error=lambda error: self.show_error(error, revision),
+            error=lambda error: self.show_error(error, revision, on_error=on_error),
         )
 
-    def show_error(self, message, revision):
+    def show_error(self, message, revision, *, on_error=None, fallback="invalid_spec"):
+        issue = diagnostic(message, fallback)
         if revision == self.revision:
-            self.form.route_error(message)
-            self.status.setText(message)
+            self.form.route_error(issue.path, issue.summary)
+            self.status.setText(issue.text)
+            self.status.setToolTip(issue.path)
+            self.set_preview_stale(True)
+        if on_error is not None:
+            on_error(issue)
 
     def save(self):
         self.validate(self.save_spec)
@@ -674,7 +754,7 @@ class ScenarioEditor(QWidget):
             self.hub.task(
                 write,
                 result=lambda _: self.status.setText(tr("saved", path=path)),
-                error=self.status.setText,
+                error=lambda error: show_diagnostic(self.status, error, "save_error"),
             )
 
 
@@ -692,7 +772,10 @@ class ScheduleEdit(QWidget):
         for field in form_schema("scenario")["fields"]["schedule"]["item"]["fields"][
             "field"
         ]["choices"]:
-            self.field.addItem(field)
+            self.field.addItem(tr(field), field)
+            self.field.setItemData(
+                self.field.count() - 1, field, Qt.ItemDataRole.ToolTipRole
+            )
         layout = QVBoxLayout(self)
         row = buttons(("edit_schedule", self.apply))
         row.insertWidget(0, self.time)
@@ -706,12 +789,11 @@ class ScheduleEdit(QWidget):
         try:
             self.submit(
                 float(literal(self.time.text())),
-                self.field.currentText(),
+                self.field.currentData(),
                 literal(self.value.text()),
             )
-            self.status.clear()
-        except (TypeError, ValueError) as exc:
-            self.status.setText(str(exc))
+        except (TypeError, ValueError):
+            self.status.setText(tr("invalid_value"))
 
     def suggest_time(self, time):
         if not self.time.isModified() or not self.time.text():

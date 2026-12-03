@@ -48,10 +48,11 @@ importing another test module. Preserve existing behavioral assertions during
 refactoring. Numerical changes need independent physical identities or measured
 reference cases; a second transcription of the implementation is insufficient.
 
-The root [pytest configuration](../../pytest.ini) collects core, adapter and tool
-tests. `python -m pytest -q -m 'not ros'` runs the suite available without ROS.
-The `ros` marker is available for tests that require a ROS runtime. The
-simulation workflow checks the live TF and Gazebo endpoints in the configured
+The root pytest configuration collects core, workbench, adapter and tool tests.
+`QT_QPA_PLATFORM=offscreen python -m pytest -q -m 'not ros'` runs the suite
+without ROS and includes longer benchmark tests marked `slow`.
+Tests that require a ROS runtime use the `ros` marker. [Pytest configuration](../../pytest.ini).
+The simulation workflow checks the live TF and Gazebo endpoints in the configured
 container. Report skipped or unavailable runtime checks explicitly.
 
 Keep synthetic study inputs separate from physical measurements. Document the

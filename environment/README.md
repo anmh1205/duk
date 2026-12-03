@@ -12,9 +12,10 @@ The image contains:
 - the ROS build tooling supplied by the official ROS image;
 - a non-root `duk` developer account;
 - an isolated Python virtual environment at `/opt/duk-venv`;
-- the core runtime dependencies, pytest and the symbolic oracle dependencies.
+- the core runtime, test, research and verification dependencies;
+- the workbench dependencies and offscreen Qt runtime libraries.
 
-The repository is bind-mounted at `/workspace`. `PYTHONPATH` points at `/workspace/robot/software/core/src`, so core source edits are immediately visible without running an editable install after the container starts.
+The repository is bind-mounted at `/workspace`. `PYTHONPATH` includes the core and workbench source directories, so source edits are visible as soon as the container starts.
 
 ROS colcon outputs do not live in the source tree. Build/install/log data is stored in distro-scoped named volumes mounted under `/opt/duk-ros`, so switching ROS distributions cannot reuse an incompatible overlay and normal development does not dirty the repository.
 

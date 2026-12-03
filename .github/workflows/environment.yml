@@ -4,35 +4,26 @@ on:
   push:
     branches:
       - main
-    paths:
+    paths: &environment_paths
       - ".devcontainer/**"
       - ".dockerignore"
       - ".env.example"
+      - ".github/workflows/**"
       - "compose.yaml"
+      - "docs/development/environment.md"
+      - "docs/development/testing.md"
       - "environment/docker/**"
       - "environment/platforms/**"
+      - "applications/workbench/**"
+      - "research/experiments/duk-v3/**"
+      - "research/benchmarks/**"
       - "robot/config/physical/**"
-      - "robot/software/core/pyproject.toml"
-      - "robot/software/core/src/**"
-      - "robot/software/core/tests/**"
+      - "robot/software/core/**"
       - "robot/software/ros2_ws/src/**"
       - "tools/environment-check/**"
-      - ".github/workflows/environment.yml"
+      - "pytest.ini"
   pull_request:
-    paths:
-      - ".devcontainer/**"
-      - ".dockerignore"
-      - ".env.example"
-      - "compose.yaml"
-      - "environment/docker/**"
-      - "environment/platforms/**"
-      - "robot/config/physical/**"
-      - "robot/software/core/pyproject.toml"
-      - "robot/software/core/src/**"
-      - "robot/software/core/tests/**"
-      - "robot/software/ros2_ws/src/**"
-      - "tools/environment-check/**"
-      - ".github/workflows/environment.yml"
+    paths: *environment_paths
   schedule:
     - cron: "17 3 * * 1"
   workflow_dispatch:
@@ -61,6 +52,12 @@ jobs:
 
       - name: Validate Dev Container JSON
         run: python3 -m json.tool .devcontainer/devcontainer.json >/dev/null
+
+      - name: Check workflow triggers and documented test commands
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-yaml
+          /usr/bin/python3 tools/environment-check/test_configuration.py
 
   compose:
     needs: static

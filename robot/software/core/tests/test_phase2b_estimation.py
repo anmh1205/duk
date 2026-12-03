@@ -7,7 +7,6 @@ from scipy.stats import chi2
 
 from duk_core.dynamics.inverse import static_equilibrium
 from duk_core.estimation.ekf import FloatingBaseEKF
-from duk_core.experiments.runner import run_experiment
 from duk_core.experiments.schema import load_spec
 from duk_core.metrics.estimation import nees
 from duk_core.metrics.registry import benchmark_registry
@@ -104,9 +103,9 @@ def test_ekf_bias_convergence_and_yaw_variance_growth_without_a_heading_referenc
     assert start >= 0.99 * prior_yaw
 
 
-def test_both_estimators_gate_injected_slip_and_handle_sensor_dropout():
-    spec = load_spec(_SPEC)
-    for run in run_experiment(spec, registry=benchmark_registry()):
+def test_both_estimators_gate_injected_slip_and_handle_sensor_dropout(slip_benchmark):
+    spec, runs = slip_benchmark
+    for run in runs:
         assert all(run.acceptance.values()), dict(run.bundle.metrics)
         assert run.bundle.trace.metadata["observation_source"] == "sensors"
         if run.name.startswith("physical_slip"):

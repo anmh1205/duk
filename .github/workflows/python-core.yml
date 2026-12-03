@@ -4,7 +4,10 @@ on:
   push:
     branches:
       - main
-    paths:
+    paths: &python_paths
+      - "**/*.py"
+      - ".gitignore"
+      - "compose.yaml"
       - "robot/config/physical/**"
       - "robot/simulation/scenarios/**"
       - "research/experiments/duk-v3/**"
@@ -17,18 +20,7 @@ on:
       - "pytest.ini"
       - ".github/workflows/python-core.yml"
   pull_request:
-    paths:
-      - "robot/config/physical/**"
-      - "robot/simulation/scenarios/**"
-      - "research/experiments/duk-v3/**"
-      - "research/benchmarks/**"
-      - "robot/software/core/**"
-      - "robot/software/ros2_ws/src/**"
-      - "applications/workbench/**"
-      - "tools/**"
-      - "ruff.toml"
-      - "pytest.ini"
-      - ".github/workflows/python-core.yml"
+    paths: *python_paths
   workflow_dispatch:
 
 concurrency:
@@ -70,11 +62,23 @@ jobs:
         run: |
           python -m pip install -e "./robot/software/core[verification]"
           python -c 'import pinocchio'
+      - name: Check the installed workbench core requirement
+        run: |
+          python -m pip check
+          python - <<'PY'
+          from importlib.metadata import requires, version
+          from packaging.requirements import Requirement
+
+          dependencies = map(Requirement, requires("duk-workbench"))
+          (core,) = (dependency for dependency in dependencies if dependency.name == "duk-core")
+          assert version("duk-core") in core.specifier, core
+          assert "0.1.0" not in core.specifier, core
+          PY
       - name: Check Python style
         run: |
           ruff check .
           ruff format --check .
-      - name: Test core, workbench, geometry adapters and development tools
+      - name: Test core, slow benchmarks, workbench, geometry adapters and development tools
         env:
           OPENBLAS_NUM_THREADS: "1"
           QT_QPA_PLATFORM: offscreen

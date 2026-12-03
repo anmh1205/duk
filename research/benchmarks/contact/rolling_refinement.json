@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "status": "synthetic_research_only",
-  "research_question": "How do endpoint and peak-slip errors depend on integration step and compliant slip scale during driven rolling?",
+  "research_question": "How do trajectory and peak-slip errors vary with the step and compliant slip scale over 24 ms of driven rolling? The 0.5 ms step was removed because it amplifies a damped mode by about 16.9 at the 0.01 m/s slip scale. Four step sizes related by halving, including the reference, provide two adjacent order estimates. The acceptance bounds require peak pose and rate errors no greater than 1e-6 and 0.01 in mixed SI norms at every compared step. Peak-slip error must stay below 1% of the smallest declared slip scale. The original pose-order and reference peak-slip bounds still apply.",
   "baseline": {
     "schema_version": 1,
     "model": "duk",
@@ -29,7 +29,7 @@
     ],
     "integrator": {
       "name": "rk4",
-      "substeps": 8
+      "substeps": 32
     },
     "control_period": 0.008,
     "controller": {
@@ -56,7 +56,12 @@
     "velocity_errors",
     "peak_slip_errors",
     "pose_order",
-    "peak_slip"
+    "peak_slip",
+    "max_pose_error",
+    "max_velocity_error",
+    "max_peak_slip_error",
+    "damped_mode_gains",
+    "max_damped_mode_gain"
   ],
   "acceptance": {
     "pose_order": {
@@ -64,15 +69,28 @@
     },
     "peak_slip": {
       "max": 0.03
+    },
+    "max_pose_error": {
+      "max": 1e-06
+    },
+    "max_velocity_error": {
+      "max": 0.01
+    },
+    "max_peak_slip_error": {
+      "max": 0.0001
+    },
+    "max_damped_mode_gain": {
+      "max": 1
     }
   },
   "seeds": [
     0
   ],
   "refinement_steps": [
-    0.0005,
     0.00025,
-    0.000125
+    0.000125,
+    6.25e-05,
+    3.125e-05
   ],
   "sweeps": [
     {
@@ -82,5 +100,8 @@
         0.01
       ]
     }
-  ]
+  ],
+  "metric_settings": {
+    "refinement_state_error": "trajectory_max"
+  }
 }

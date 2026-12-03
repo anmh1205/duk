@@ -22,6 +22,8 @@ class FloatingBaseEKF:
     Additional shared gyro noise enters the joint contact measurement covariance.
     """
 
+    slip_noise_sigma = 3.0
+
     def __init__(
         self,
         plant,
@@ -78,14 +80,15 @@ class FloatingBaseEKF:
         self.dropout_noise_factor = dropout_noise_factor
         self.use_height = use_height
         self._time, self._imu, self._dropout = None, None, False
+        self._interval_imu = None
 
-    def _predict(self, dt):
+    def _predict(self, dt, imu, dropout):
         F = np.zeros((12, 12))
         G = np.eye(12)
-        factor = self.dropout_noise_factor if self._dropout else 1.0
-        if self._imu is not None:
-            omega = self._imu.angular_rate - self.gyro_bias
-            f = self._imu.specific_force - self.acceleration_bias
+        factor = self.dropout_noise_factor if dropout else 1.0
+        if imu is not None:
+            omega = imu.angular_rate - self.gyro_bias
+            f = imu.specific_force - self.acceleration_bias
             mid = self.R @ so3.exp(omega * dt / 2)
             acceleration = mid @ f + self.plant.duk.model.gravity
             self.position += (self.velocity + dt * acceleration / 2) * dt
@@ -147,6 +150,11 @@ class FloatingBaseEKF:
         measurement_covariance = np.eye(
             len(prediction)
         ) * self.wheel_noise**2 + self.contact_gyro_noise**2 * (H[:, 6:9] @ H[:, 6:9].T)
+        for block, i in enumerate(indices):
+            wheel = wheels[i]
+            residual = self.R.T @ wheel.frame.R[:, :2] @ wheel.velocity[:2]
+            rows = slice(3 * block, 3 * (block + 1))
+            measurement_covariance[rows, rows] += np.outer(residual, residual)
         gain = np.linalg.solve(H @ self.P @ H.T + measurement_covariance, H @ self.P).T
         correction = -gain @ prediction
         self.R = self.R @ so3.exp(correction[:3])
@@ -162,7 +170,16 @@ class FloatingBaseEKF:
     def step(self, t, packet):
         dt = sample_interval(self._time, t, packet)
         if dt:
-            self._predict(dt)
+            interval = getattr(packet, "interval_imu", None)
+            if interval is None:
+                self._predict(dt, self._imu, self._dropout)
+            else:
+                missing = interval.sample is None
+                self._predict(
+                    dt, self._interval_imu if missing else interval.sample, missing
+                )
+                if not missing:
+                    self._interval_imu = interval.sample
         if packet.imu is not None:
             self._imu = packet.imu
         self._dropout = packet.imu is None
@@ -174,7 +191,9 @@ class FloatingBaseEKF:
             if not self._dropout and any(packet.contacts):
                 wheels, tangent = wheel_kinematics(self.plant, state)
                 rolling, slip = contact_gate(
-                    wheels, packet.contacts, self.slip_threshold
+                    wheels,
+                    packet.contacts,
+                    min(self.slip_threshold, self.slip_noise_sigma * self.wheel_noise),
                 )
                 if any(rolling):
                     self._update(packet.encoders, wheels, tangent, rolling)

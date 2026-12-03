@@ -31,6 +31,7 @@ class StepResult:
     command: np.ndarray
     error_norm: float | None = None
     rejections: int = 0
+    contact_endpoint: object = None
 
 
 class Integrator(Protocol):
@@ -52,6 +53,29 @@ def _check_step(t, h):
         raise ValueError("Step must advance to a finite time")
 
 
+class InfeasibleContactStep(RuntimeError):
+    """A rigid-contact evaluation failed during a proposed step."""
+
+    def __init__(self, time, feasibility):
+        super().__init__(f"Infeasible rigid contact at {time:g} s")
+        self.time = time
+        self.feasibility = feasibility
+
+
+def _checked_output(plant, time, q, v, tau):
+    output = plant.acceleration(time, q, v, tau)
+    report = getattr(output, "feasibility", None)
+    if report is not None and not report.feasible:
+        raise InfeasibleContactStep(time, report)
+    return output
+
+
+def _contact_endpoint(plant, t, q, v, tau, output):
+    if getattr(output, "feasibility", None) is None:
+        return None
+    return _checked_output(plant, t, q, v, tau)
+
+
 def _chart_rate(plant, delta, velocity):
     # The O(delta^8) truncation contributes beyond the order of both schemes.
     if getattr(plant, "lie_algebra_size", 0) == 0:
@@ -71,10 +95,9 @@ def _stages(plant, t, q, v, tau, h, nodes, rows):
         velocity = v + h * (np.asarray(row) @ acceleration) if row else v
         configuration = plant.integrate(q, delta, 1.0)
         position_rates.append(_chart_rate(plant, delta, velocity))
-        acceleration.append(
-            plant.acceleration(t + node * h, configuration, velocity, tau).a
-        )
-    return np.asarray(position_rates), np.asarray(acceleration)
+        output = _checked_output(plant, t + node * h, configuration, velocity, tau)
+        acceleration.append(output.a)
+    return np.asarray(position_rates), np.asarray(acceleration), output
 
 
 class SemiImplicitEuler:
@@ -91,12 +114,22 @@ class SemiImplicitEuler:
     ) -> StepResult:
         _check_step(t, h)
         tau = np.array(tau_fn(t, q, v), dtype=float)
-        velocity = v + h * plant.acceleration(t, q, v, tau).a
-        return StepResult(plant.integrate(q, velocity, h), velocity, h, h, tau)
+        output = _checked_output(plant, t, q, v, tau)
+        velocity = v + h * output.a
+        configuration = plant.integrate(q, velocity, h)
+        endpoint = _contact_endpoint(plant, t + h, configuration, velocity, tau, output)
+        return StepResult(configuration, velocity, h, h, tau, contact_endpoint=endpoint)
 
 
 class ExplicitRK4:
     adaptive = False
+
+    @staticmethod
+    def damped_mode_gain(modes, step):
+        z = step * modes[modes.real < 0]
+        if not len(z):
+            return None
+        return float(np.max(np.abs(1 + z * (1 + z * (1 / 2 + z * (1 / 6 + z / 24))))))
 
     def step(
         self,
@@ -109,7 +142,7 @@ class ExplicitRK4:
     ) -> StepResult:
         _check_step(t, h)
         tau = np.array(tau_fn(t, q, v), dtype=float)
-        dq, dv = _stages(
+        dq, dv, output = _stages(
             plant,
             t,
             q,
@@ -120,9 +153,10 @@ class ExplicitRK4:
             ((), (0.5,), (0, 0.5), (0, 0, 1)),
         )
         weights = np.array([1, 2, 2, 1]) / 6
-        return StepResult(
-            plant.integrate(q, weights @ dq, h), v + h * (weights @ dv), h, h, tau
-        )
+        configuration = plant.integrate(q, weights @ dq, h)
+        velocity = v + h * (weights @ dv)
+        endpoint = _contact_endpoint(plant, t + h, configuration, velocity, tau, output)
+        return StepResult(configuration, velocity, h, h, tau, contact_endpoint=endpoint)
 
 
 _DP_NODES = (0, 1 / 5, 3 / 10, 4 / 5, 8 / 9, 1, 1)
@@ -180,7 +214,7 @@ class DormandPrince45:
         tau = np.array(tau_fn(t, q, v), dtype=float)
         for rejections in range(50):
             _check_step(t, h)
-            dq, dv = _stages(plant, t, q, v, tau, h, _DP_NODES, _DP_ROWS)
+            dq, dv, output = _stages(plant, t, q, v, tau, h, _DP_NODES, _DP_ROWS)
             q5 = plant.integrate(q, _DP_HIGH @ dq, h)
             q4 = plant.integrate(q, _DP_LOW @ dq, h)
             v5 = v + h * (_DP_HIGH @ dv)
@@ -197,8 +231,16 @@ class DormandPrince45:
                 raise RuntimeError("Nonfinite embedded integration error")
             factor = 5.0 if error == 0 else float(np.clip(0.9 * error**-0.2, 0.2, 5.0))
             if error <= 1:
+                endpoint = _contact_endpoint(plant, t + h, q5, v5, tau, output)
                 return StepResult(
-                    q5, v5, h, min(h * factor, self.max_step), tau, error, rejections
+                    q5,
+                    v5,
+                    h,
+                    min(h * factor, self.max_step),
+                    tau,
+                    error,
+                    rejections,
+                    contact_endpoint=endpoint,
                 )
             h *= factor
         raise RuntimeError("Dormand–Prince failed to satisfy the local tolerance")

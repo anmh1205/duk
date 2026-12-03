@@ -1,4 +1,10 @@
 **
+!applications/
+applications/*
+!applications/workbench/
+applications/workbench/*
+!applications/workbench/pyproject.toml
+!applications/workbench/README.md
 !robot/
 robot/*
 !robot/software/

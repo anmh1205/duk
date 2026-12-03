@@ -98,8 +98,8 @@ class BalanceLQR:
             raise ValueError("Balance LQR requires a nonvertical torso heading")
         heading = torso[:2, 0] / horizontal
         wheels = [model.bodies[wheel.body].name for wheel in plant.duk.wheels]
-        axle_x = np.mean(
-            [fk.world_transforms[w.body].p[:2] @ heading for w in plant.duk.wheels]
+        axle_position = np.mean(
+            [fk.world_transforms[w.body].p for w in plant.duk.wheels], axis=0
         )
         axle_speed = np.mean(
             [
@@ -121,10 +121,10 @@ class BalanceLQR:
         lateral = np.r_[-heading[1], heading[0], 0]
         pitch_rate = lateral @ torso @ v[3:6]
         if self.anchor is None:
-            self.anchor = axle_x
+            self.anchor = axle_position
         error = [axle_speed - self.target_speed, pitch + upright, pitch_rate]
         if self.hold_position:
-            error.insert(0, axle_x - self.anchor)
+            error.insert(0, (axle_position - self.anchor)[:2] @ heading)
         wheel = gain @ error / 2  # Relative spin axis is canonical CCW.
         hips = (
             self.feedforward

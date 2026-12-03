@@ -1,6 +1,6 @@
 """Construct each run afresh and evaluate explicitly registered metrics."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -8,14 +8,18 @@ import numpy as np
 from ..contact.rigid import RigidContact
 from ..dynamics.inverse import static_equilibrium
 from ..dynamics.plant import WorldWrench
-from ..integrators.convergence import RefinementSample, refinement_study
+from ..integrators.convergence import (
+    RefinementSample,
+    local_dynamics_modes,
+    refinement_study,
+)
 from ..integrators.events import gap_event, lean_event
 from ..robot.duk import build_duk_tree
 from ..robot.geometry import load_leg_geometry_json
 from ..robot.parameters import load_synthetic
 from ..simulation.loop import sampled_run
 from ..simulation.session import SimulationSession
-from .bundle import RunBundle, input_hashes, provenance
+from .bundle import RunBundle, hashes_for, input_hashes, provenance, read_inputs
 from .registry import settings, standard_registry
 from .schema import ScenarioSpec, _freeze
 
@@ -36,6 +40,12 @@ class Evaluation:
     name: str
     bundle: RunBundle
     acceptance: dict[str, bool]
+
+    @property
+    def passed(self):
+        return self.bundle.terminal_reason != "contact_infeasible" and all(
+            self.acceptance.values()
+        )
 
 
 def _factory(registry, name, path):
@@ -193,13 +203,21 @@ class RunCancelled(Exception):
 
 
 def _refinement(
-    spec, steps, registry, cancellation, hashes, run_provenance, on_refinement
+    spec,
+    steps,
+    registry,
+    cancellation,
+    inputs,
+    run_provenance,
+    on_refinement,
+    metric_settings,
+    *,
+    check_stability,
 ):
     runs = {}
-
-    def endpoint(step):
-        if step in runs:
-            return runs[step][3]
+    mode_gains = ()
+    trajectory = metric_settings.get("refinement_state_error") == "trajectory_max"
+    for step in reversed(steps):
         if cancellation is not None and cancellation.is_set():
             raise RunCancelled
         data = spec.to_dict()
@@ -207,35 +225,59 @@ def _refinement(
         step_spec = ScenarioSpec.from_dict(data)
         cancelled = cancellation.is_set if cancellation is not None else lambda: False
         run, plant = _prepare_loop(step_spec, registry, cancelled, step=step)
+        run.advance()
+        if check_stability and step == steps[-1] and not run.done:
+            scheme = step_spec.data["integrator"]["name"]
+            gain = getattr(registry.integrators[scheme], "damped_mode_gain", None)
+            if gain is not None:
+                initial = run.trace.channels
+                modes = local_dynamics_modes(
+                    plant, 0, *(initial[name].values[0] for name in ("q", "v", "tau"))
+                )
+                mode_gains = tuple(gain(modes, h) for h in steps)
         while not run.done:
             run.advance()
         if run.trace.terminal_reason == "cancelled" or cancelled():
             raise RunCancelled
         trace = run.trace
+        origin = _freeze(
+            run_provenance | {"parameter_status": plant.duk.parameters.status}
+        )
         if on_refinement is not None:
-            if input_hashes(step_spec) != hashes:
+            if input_hashes(step_spec) != hashes_for(inputs):
                 raise ValueError("Input files changed during the run")
             on_refinement(
                 float(step),
-                RunBundle(step_spec, _freeze(run_provenance), trace, _freeze({})),
+                RunBundle(
+                    step_spec,
+                    origin,
+                    trace,
+                    _freeze({}),
+                    metric_settings=metric_settings,
+                    _inputs=inputs,
+                ),
             )
+        if trace.terminal_reason == "contact_infeasible":
+            return step_spec, trace, plant, None
         channels = trace.channels
         events = [event["time"] for row in channels["events"].values for event in row]
+        valid = channels["contact_geometry_valid"].values
+        slip = channels["slip_velocities"].values[valid]
         sample = RefinementSample(
-            channels["q"].values[-1],
-            channels["v"].values[-1],
+            channels["q"].values if trajectory else channels["q"].values[-1],
+            channels["v"].values if trajectory else channels["v"].values[-1],
             channels["energy"].values[-1],
-            float(np.linalg.norm(channels["slip_velocities"].values, axis=-1).max()),
+            float(np.linalg.norm(slip, axis=-1).max()) if len(slip) else None,
             events[0] if events else None,
+            trace.time if trajectory else None,
         )
         runs[step] = (step_spec, trace, plant, sample)
-        return sample
 
-    endpoint(steps[-1])
-    plant = runs[steps[-1]][2]
-    study = refinement_study(endpoint, steps, difference=plant.difference)
     resolved, trace, plant, _ = runs[steps[-1]]
-    return resolved, trace, plant, study
+    study = refinement_study(
+        lambda step: runs[step][3], steps, difference=plant.difference
+    )
+    return resolved, trace, plant, replace(study, damped_mode_gains=mode_gains)
 
 
 def _resolve(spec):
@@ -253,15 +295,25 @@ def _evaluators(registry, metrics):
     }
 
 
+def _resolve_settings(evaluators, supplied, *, refinement=False):
+    resolved = dict(supplied or {})
+    if "tracking_rms" in evaluators:
+        resolved.setdefault("tracking_target", 0)
+    if refinement:
+        resolved.setdefault("refinement_state_error", "endpoint")
+    return _freeze(resolved)
+
+
 def prepare_session(
     spec, cancelled, *, registry=None, metrics=(), reference=None, metric_settings=None
 ):
     registry = standard_registry() if registry is None else registry
     resolved = _resolve(spec)
     evaluators = _evaluators(registry, metrics)
-    hashes = input_hashes(resolved)
-    run_provenance = provenance(resolved, hashes=hashes)
+    inputs = _freeze(read_inputs(resolved))
+    run_provenance = provenance(resolved, hashes=hashes_for(inputs))
     run, plant = _prepare_loop(resolved, registry, cancelled)
+    metric_settings = _resolve_settings(evaluators, metric_settings)
 
     def compile_edit(time, field, value):
         entry = {"time": time, "field": field, "value": value}
@@ -278,7 +330,7 @@ def prepare_session(
             resolved,
             trace,
             plant,
-            hashes,
+            inputs,
             run_provenance,
             evaluators,
             reference,
@@ -293,15 +345,16 @@ def _make_bundle(
     resolved,
     trace,
     plant,
-    hashes,
+    inputs,
     run_provenance,
     evaluators,
     reference,
     refinement,
     metric_settings,
 ):
-    if input_hashes(resolved) != hashes:
+    if input_hashes(resolved) != hashes_for(inputs):
         raise ValueError("Input files changed during the run")
+    run_provenance["parameter_status"] = plant.duk.parameters.status
     context = MetricInput(
         trace,
         trace.channels,
@@ -309,14 +362,23 @@ def _make_bundle(
         resolved,
         reference,
         refinement,
-        metric_settings or {},
+        metric_settings,
     )
     results = (
         {}
         if trace.terminal_reason == "cancelled"
+        else dict.fromkeys(evaluators)
+        if trace.terminal_reason == "contact_infeasible"
         else {name: evaluate(context) for name, evaluate in evaluators.items()}
     )
-    return RunBundle(resolved, _freeze(run_provenance), trace, _freeze(results))
+    return RunBundle(
+        resolved,
+        _freeze(run_provenance),
+        trace,
+        _freeze(results),
+        metric_settings=metric_settings,
+        _inputs=inputs,
+    )
 
 
 def run_scenario(
@@ -350,18 +412,31 @@ def run_scenario(
         )
     resolved = _resolve(spec)
     evaluators = _evaluators(registry, metrics)
-    hashes = input_hashes(resolved)
-    run_provenance = provenance(resolved, hashes=hashes)
+    metric_settings = _resolve_settings(evaluators, metric_settings, refinement=True)
+    inputs = _freeze(read_inputs(resolved))
+    run_provenance = provenance(resolved, hashes=hashes_for(inputs))
     _refinement_steps(steps, resolved)
     resolved, trace, plant, study = _refinement(
-        resolved, steps, registry, cancellation, hashes, run_provenance, on_refinement
+        resolved,
+        steps,
+        registry,
+        cancellation,
+        inputs,
+        run_provenance,
+        on_refinement,
+        metric_settings,
+        check_stability=any(
+            name.endswith("_order")
+            or name in ("max_damped_mode_gain", "damped_mode_gains")
+            for name in evaluators
+        ),
     )
     run_provenance["refinement_steps"] = tuple(float(step) for step in steps)
     return _make_bundle(
         resolved,
         trace,
         plant,
-        hashes,
+        inputs,
         run_provenance,
         evaluators,
         reference,
@@ -410,10 +485,14 @@ def run_experiment(
                 raise RunCancelled
             if reference is None:
                 reference = bundle
+            bounds = spec.acceptance_for(name)
             accepted = {}
-            for metric, limit in data["acceptance"].items():
+            for metric, limit in bounds.items():
                 value = bundle.metrics[metric]
                 accepted[metric] = type(value) in (float, int) and limit.get(
                     "min", -np.inf
                 ) <= value <= limit.get("max", np.inf)
+            bundle = replace(
+                bundle, acceptance_bounds=_freeze(bounds), acceptance=_freeze(accepted)
+            )
             yield Evaluation(run_name, bundle, accepted)

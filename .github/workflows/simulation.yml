@@ -5,7 +5,11 @@ on:
     paths: &simulation_paths
       - ".github/workflows/simulation.yml"
       - ".devcontainer/simulation/**"
+      - ".dockerignore"
+      - "applications/workbench/pyproject.toml"
+      - "applications/workbench/README.md"
       - "compose.yaml"
+      - "pytest.ini"
       - "environment/docker/ros/**"
       - "environment/compose/**"
       - "robot/config/physical/**"

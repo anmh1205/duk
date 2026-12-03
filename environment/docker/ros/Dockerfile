@@ -23,6 +23,11 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 # that are not guaranteed by that image.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
+        libdbus-1-3 \
+        libegl1 \
+        libfontconfig1 \
+        libgl1 \
+        libxkbcommon0 \
         python3-venv \
         sudo \
     && rm -rf /var/lib/apt/lists/*
@@ -59,22 +64,22 @@ RUN --mount=type=cache,target=/root/.cache/pip \
         "wheel>=0.45,<1" \
         "packaging>=24,<26"
 
-# Install the core, test tools, symbolic oracles and workbench dependencies.
+# Install the core and workbench with the research and verification tools.
 # At runtime the bind-mounted workspace source takes precedence via PYTHONPATH,
 # so ordinary source edits require no editable-install bootstrap.
 COPY robot/software/core/pyproject.toml /tmp/duk-core/pyproject.toml
 COPY robot/software/core/README.md /tmp/duk-core/README.md
+COPY applications/workbench/pyproject.toml /tmp/duk-workbench/pyproject.toml
+COPY applications/workbench/README.md /tmp/duk-workbench/README.md
 
-# Resolve the declared extras without copying the live source into the image.
-# A minimal package scaffold satisfies setuptools package discovery; the real
-# package always comes from the bind-mounted workspace through PYTHONPATH.
-RUN mkdir -p /tmp/duk-core/src/duk_core \
-    && printf '%s\n' '"""Build-time dependency scaffold; runtime source is bind-mounted."""' \
-       > /tmp/duk-core/src/duk_core/__init__.py
+# Minimal packages let pip resolve both projects without copying runtime source.
+RUN mkdir -p /tmp/duk-core/src/duk_core /tmp/duk-workbench/src/duk_workbench \
+    && touch /tmp/duk-core/src/duk_core/__init__.py \
+             /tmp/duk-workbench/src/duk_workbench/__init__.py
 
 RUN --mount=type=cache,target=/root/.cache/pip \
-    python -m pip install "/tmp/duk-core[test,symbolic]" "PySide6>=6.6,<7" "pyqtgraph>=0.13,<0.14" \
-    && rm -rf /tmp/duk-core
+    python -m pip install "/tmp/duk-core[test,research,verification]" "/tmp/duk-workbench" \
+    && rm -rf /tmp/duk-core /tmp/duk-workbench
 
 COPY environment/docker/ros/dev-start.sh /usr/local/bin/duk-dev-start
 COPY environment/docker/ros/colcon-defaults.yaml /etc/duk-colcon-defaults.yaml

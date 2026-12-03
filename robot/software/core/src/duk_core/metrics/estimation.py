@@ -9,8 +9,11 @@ def rmse(error):
 
 
 def nees(error, covariance):
-    """One normalized squared estimation error per sample."""
+    """One normalized squared error per sample, or NaN without a positive prior."""
     error, covariance = np.asarray(error), np.asarray(covariance)
-    return np.einsum(
-        "...i,...i->...", error, np.linalg.solve(covariance, error[..., None])[..., 0]
-    )
+    values, basis = np.linalg.eigh(covariance)
+    scale = np.max(np.abs(values), axis=-1, keepdims=True)
+    positive = values > np.finfo(float).eps * error.shape[-1] * scale
+    rotated = (np.swapaxes(basis, -1, -2) @ error[..., None])[..., 0]
+    scores = np.sum(rotated**2 / np.where(positive, values, 1.0), axis=-1)
+    return np.where(np.all(positive, axis=-1), scores, np.nan)

@@ -2,7 +2,7 @@
 
 from collections import deque
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Protocol
 
@@ -10,8 +10,9 @@ import numpy as np
 
 from ..dynamics.plant import DukPlant, PlantOutput
 from ..integrators.events import Event, locate_events
-from ..integrators.schemes import Integrator
+from ..integrators.schemes import InfeasibleContactStep, Integrator
 from ..robot.coordinates import ReducedState
+from .sensors import SyntheticSensors
 from .trace import Trace, json_value
 
 
@@ -96,6 +97,15 @@ def _apply_schedule(pending, t, targets):
     return applied
 
 
+def last_control_time(t_final, control_period):
+    """Last controller tick strictly before the end, including startup."""
+    period = Decimal(str(control_period))
+    last_tick = int(Decimal(str(t_final)) / period)
+    if last_tick and float(last_tick * period) >= t_final:
+        last_tick -= 1
+    return float(last_tick * period)
+
+
 def sampled_run(
     plant: DukPlant,
     integrator: Integrator,
@@ -168,6 +178,8 @@ def sampled_run(
         "contact_forces": ("N", "wheel contact", "sampled_state"),
         "gaps": ("m", "terrain normal", "sampled_state"),
         "slip_velocities": ("m/s", "wheel contact tangents", "sampled_state"),
+        "contact_geometry_valid": ("", "wheel contact", "sampled_state"),
+        "contact_feasibility": ("", "", "event"),
         "energy": ("J", "", "sampled_state"),
         "schedule": ("", "", "event"),
         "events": ("", "", "event"),
@@ -189,9 +201,6 @@ def sampled_run(
     t, tick, proposal = 0.0, 0, control_period
     # Multiply on the decimal control clock before mapping each tick to a float.
     period = Decimal(str(control_period))
-    last_tick = int(Decimal(str(t_final)) / period)
-    if last_tick and float(last_tick * period) >= t_final:
-        last_tick -= 1
     n_actuators = plant.duk.S.shape[1]
     tau = (
         np.zeros(n_actuators)
@@ -207,15 +216,19 @@ def sampled_run(
     def command(_t, _q, _v):
         return tau
 
-    def record():
-        output = plant.acceleration(t, q, v, tau)
+    def record(output=None):
+        if output is None:
+            output = plant.acceleration(t, q, v, tau)
+        gaps, slip, valid = output.contact_observables
         sample = dict(
             q=q,
             v=v,
             tau=tau,
             contact_forces=output.contact_forces,
-            gaps=output.gaps,
-            slip_velocities=output.slip_velocities,
+            gaps=gaps,
+            slip_velocities=slip,
+            contact_geometry_valid=valid,
+            contact_feasibility=output.feasibility,
             energy=plant.energy(q, v),
             schedule=applied,
             events=hits,
@@ -228,19 +241,37 @@ def sampled_run(
             sample["loop_residual"] = output.loop_residual
         trace.append(t, **sample)
 
+    def reject(time, report):
+        trace.append_event(
+            "events",
+            {
+                "name": "contact_infeasible",
+                "time": time,
+                "terminal": True,
+                "feasibility": report,
+            },
+        )
+        return "contact_infeasible"
+
     def ticks():
         nonlocal t, q, v, tau, tick, proposal, reason
         nonlocal applied, hits, control_report, estimate
+        interval_start = None
         while True:
             if cancelled():
                 record()
                 return "cancelled"
+            interval_imu = None
+            if interval_start is not None and isinstance(sensors, SyntheticSensors):
+                interval_imu = sensors.sample_interval(t, plant, interval_start, q, v)
             applied = _apply_schedule(pending, t, targets)
             measurement = None
             if sensors is not None:
                 measurement = sensors.sample(
                     t, plant, q, v, plant.acceleration(t, q, v, tau)
                 )
+                if interval_imu is not None:
+                    measurement = replace(measurement, interval_imu=interval_imu)
             estimate = estimator.step(t, measurement) if estimator is not None else None
             state = (
                 measurement.state
@@ -254,13 +285,17 @@ def sampled_run(
             if tau.shape != (plant.duk.S.shape[1],) or not np.isfinite(tau).all():
                 raise ValueError("Controller must return a finite torque per actuator")
             control_report = controller.last_report if report_control else None
-            record()
+            output = plant.acceleration(t, q, v, tau)
+            record(output)
+            if output.feasibility is not None and not output.feasibility.feasible:
+                return reject(t, output.feasibility)
             estimate = None
             if t == t_final:
                 break
             yield t
             if cancelled():
                 return "cancelled"
+            interval_start = t, q, v
             tick += 1
             boundary = min(float(tick * period), t_final)
             start = t
@@ -276,21 +311,26 @@ def sampled_run(
                     else start + span * index / substeps
                 )
                 h = min(proposal, target - t) if adaptive else target - t
-                result = integrator.step(plant, t, q, v, command, h)
-                occurrences = (
-                    locate_events(
-                        events,
-                        plant,
-                        integrator,
-                        t,
-                        q,
-                        v,
-                        result,
-                        tolerance=event_tolerance,
+                try:
+                    result = integrator.step(plant, t, q, v, command, h)
+                    occurrences = (
+                        locate_events(
+                            events,
+                            plant,
+                            integrator,
+                            t,
+                            q,
+                            v,
+                            result,
+                            tolerance=event_tolerance,
+                        )
+                        if events
+                        else ()
                     )
-                    if events
-                    else ()
-                )
+                except InfeasibleContactStep as exc:
+                    return reject(exc.time, exc.feasibility)
+                next_time = target if result.h == target - t else t + result.h
+                next_q, next_v = result.q, result.v
                 hits = []
                 for occurrence in occurrences:
                     hits.append(
@@ -301,21 +341,37 @@ def sampled_run(
                         }
                     )
                     if occurrence.event.terminal:
-                        t, q, v = occurrence.time, occurrence.q, occurrence.v
+                        next_time, next_q, next_v = (
+                            occurrence.time,
+                            occurrence.q,
+                            occurrence.v,
+                        )
                         reason, terminal = occurrence.event.name, True
                         break
+                record_endpoint = (
+                    terminal or next_time < boundary or next_time == t_final
+                )
+                endpoint = None if terminal else result.contact_endpoint
+                if endpoint is None and (
+                    record_endpoint or output.feasibility is not None
+                ):
+                    endpoint = plant.acceleration(next_time, next_q, next_v, tau)
+                if endpoint is not None:
+                    report = endpoint.feasibility
+                    if report is not None and not report.feasible:
+                        return reject(next_time, report)
+                t, q, v, proposal = next_time, next_q, next_v, result.next_h
+                if record_endpoint:
+                    record(endpoint)
                 if terminal:
-                    record()
                     break
-                t = target if result.h == target - t else t + result.h
-                q, v, proposal = result.q, result.v, result.next_h
-                if t < boundary or t == t_final:
-                    record()
             if terminal or t == t_final:
                 break
         return reason
 
-    return SampledRun(trace, pending, ticks(), float(last_tick * period))
+    return SampledRun(
+        trace, pending, ticks(), last_control_time(t_final, control_period)
+    )
 
 
 class SampledRun:

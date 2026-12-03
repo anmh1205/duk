@@ -4,7 +4,7 @@
 
 | Directory | Scope |
 | --- | --- |
-| [`workbench/`](workbench/README.md) | Qt workbench for scenario editing, simulation runs, comparisons, verification studies and model inspection |
+| [`workbench/`](workbench/README.md) | Qt workbench for scenario editing, simulation runs, comparison, verification reports with reopenable bundles, and model inspection |
 | `gateway/` | Reserved for gateway and external integration |
 | `mobile/` | Reserved for a mobile application |
 

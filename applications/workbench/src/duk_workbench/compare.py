@@ -4,14 +4,13 @@ from pathlib import Path
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import QSignalBlocker
+from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
     QLabel,
     QLineEdit,
     QPlainTextEdit,
-    QTableWidget,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -19,11 +18,20 @@ from PySide6.QtWidgets import (
 
 from duk_core.experiments.bundle import RunBundle
 
-from .i18n import display, literal, number, tr
+from .i18n import (
+    display,
+    literal,
+    number,
+    parameter_status,
+    quantity_label,
+    run_identity,
+    show_diagnostic,
+    tr,
+)
 from .widgets import (
+    EvidenceTable,
     buttons,
     diff,
-    numeric_channels,
     plot_channel,
     plot_widget,
     set_table,
@@ -34,31 +42,34 @@ def event_name(event):
     return event.get("name", event.get("field"))
 
 
+def sample_clock(bundle, run_id, event):
+    if event is None:
+        return bundle.trace.time, 0.0
+    match = next((item for item in bundle.events if event_name(item) == event), None)
+    if match is None:
+        raise ValueError(tr("no_event", run=run_id, event=tr(event)))
+    offset = -match.get("time", match.get("effective_time"))
+    return bundle.trace.time + offset, offset
+
+
 def aligned_channels(runs, name, event=None):
     series = []
     signature = None
     for run_id, bundle in runs.items():
         channel = bundle.trace.channels.get(name)
-        if channel is None or channel.semantics == "event":
-            raise ValueError(tr("no_channel", run=run_id, channel=name))
+        if channel is None:
+            raise ValueError(tr("no_channel", run=run_id, channel=tr(name)))
         actual = (
             channel.unit,
             channel.frame,
             channel.semantics,
-            channel.values.shape[1:],
+            channel.values.shape[1:] if channel.semantics != "event" else (),
         )
         if signature is not None and actual != signature:
-            raise ValueError(tr("incompatible", channel=name, run=run_id))
+            raise ValueError(tr("incompatible", channel=tr(name), run=run_id))
         signature = actual
-        offset = 0.0
-        if event is not None:
-            match = next(
-                (item for item in bundle.events if event_name(item) == event), None
-            )
-            if match is None:
-                raise ValueError(tr("no_event", run=run_id, event=event))
-            offset = match.get("time", match.get("effective_time"))
-        series.append((run_id, bundle.trace.time - offset, channel))
+        time, _ = sample_clock(bundle, run_id, event)
+        series.append((run_id, time, channel))
     return series
 
 
@@ -79,7 +90,12 @@ class CompareView(QWidget):
         self.plot = plot_widget()
         self.plot.addLegend()
         self.plot.setLabel("bottom", tr("time"))
-        self.metrics = QTableWidget()
+        self.metrics = EvidenceTable()
+        self.identity = QLabel()
+        self.identity.setWordWrap(True)
+        self.identity.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
         self.diff = QPlainTextEdit()
         self.diff.setReadOnly(True)
         tabs = QTabWidget()
@@ -96,6 +112,7 @@ class CompareView(QWidget):
         controls.insertWidget(0, self.run_selector)
         controls.insertWidget(1, self.time)
         layout.addLayout(controls)
+        layout.addWidget(self.identity)
         layout.addWidget(self.status)
         layout.addWidget(tabs)
         self.channels.currentIndexChanged.connect(self.redraw)
@@ -118,7 +135,7 @@ class CompareView(QWidget):
                 else sorted(file.parent for file in path.glob("*/trace.npz"))
             )
             if not paths:
-                raise ValueError(tr("no_bundle"))
+                return {}
             return {
                 item.name
                 if item == path
@@ -127,7 +144,17 @@ class CompareView(QWidget):
                 if not cancellation.is_set()
             }
 
-        self.hub.task(read, result=self.add, error=self.status.setText)
+        def receive(bundles):
+            if bundles:
+                self.add(bundles)
+            else:
+                self.status.setText(tr("no_bundle"))
+
+        self.hub.task(
+            read,
+            result=receive,
+            error=lambda error: show_diagnostic(self.status, error, "load_error"),
+        )
 
     def add(self, bundles):
         for name, bundle in bundles.items():
@@ -145,11 +172,7 @@ class CompareView(QWidget):
 
     def refresh(self):
         channels = sorted(
-            {
-                name
-                for bundle in self.runs.values()
-                for name in numeric_channels(bundle.trace.channels)
-            }
+            {name for bundle in self.runs.values() for name in bundle.trace.channels}
         )
         events = sorted(
             {
@@ -163,16 +186,23 @@ class CompareView(QWidget):
             QSignalBlocker(self.alignment),
             QSignalBlocker(self.run_selector),
         ):
-            selected_channel = self.channels.currentText()
+            selected_channel = self.channels.currentData()
             self.channels.clear()
-            self.channels.addItems(channels)
+            for channel in channels:
+                self.channels.addItem(tr(channel), channel)
+                self.channels.setItemData(
+                    self.channels.count() - 1, channel, Qt.ItemDataRole.ToolTipRole
+                )
             if selected_channel in channels:
-                self.channels.setCurrentText(selected_channel)
+                self.channels.setCurrentIndex(self.channels.findData(selected_channel))
             selected_event = self.alignment.currentData()
             self.alignment.clear()
             self.alignment.addItem(tr("align_time"))
             for event in events:
-                self.alignment.addItem(f"{tr('align_event')} · {event}", event)
+                self.alignment.addItem(f"{tr('align_event')} · {tr(event)}", event)
+                self.alignment.setItemData(
+                    self.alignment.count() - 1, event, Qt.ItemDataRole.ToolTipRole
+                )
             if selected_event in events:
                 self.alignment.setCurrentIndex(self.alignment.findData(selected_event))
             self.run_selector.clear()
@@ -184,8 +214,12 @@ class CompareView(QWidget):
 
     def show_metrics(self):
         headings = [tr("metric")]
-        for index, name in enumerate(self.runs):
-            headings.append(name)
+        for index, (name, bundle) in enumerate(self.runs.items()):
+            headings.append(
+                run_identity(
+                    bundle.provenance.get("run_id", name), bundle.trace, bundle
+                )
+            )
             if index:
                 headings.append(f"{tr('delta')} · {name}")
         rows = []
@@ -194,7 +228,7 @@ class CompareView(QWidget):
         )
         for name in metrics:
             values = [bundle.metrics.get(name) for bundle in self.runs.values()]
-            row = [name, display(values[0])]
+            row = [quantity_label(name), display(values[0])]
             for value in values[1:]:
                 delta = (
                     value - values[0]
@@ -203,13 +237,19 @@ class CompareView(QWidget):
                 )
                 row.extend((display(value), display(delta)))
             rows.append(row)
-        set_table(self.metrics, headings, rows)
+        set_table(self.metrics, headings, rows, field_ids=metrics)
 
     def show_diff(self):
         if not self.runs or self.run_selector.currentText() not in self.runs:
             self.diff.clear()
+            self.identity.clear()
             return
         left, right = next(iter(self.runs)), self.run_selector.currentText()
+        bundle = self.runs[right]
+        self.identity.setText(
+            run_identity(bundle.provenance.get("run_id", right), bundle.trace, bundle)
+        )
+        self.identity.setToolTip(parameter_status(bundle.trace, bundle) or "")
         self.diff.setPlainText(
             diff(
                 self.runs[left].spec.to_dict(),
@@ -225,18 +265,22 @@ class CompareView(QWidget):
         self.series = []
         try:
             self.series = aligned_channels(
-                self.runs, self.channels.currentText(), self.alignment.currentData()
+                self.runs, self.channels.currentData(), self.alignment.currentData()
             )
         except ValueError as exc:
             self.status.setText(str(exc))
             return
         for index, (run_id, time, channel) in enumerate(self.series):
-            plot_channel(self.plot, time, channel, pg.intColor(index), run_id)
+            bundle = self.runs[run_id]
+            offset = time[0] - bundle.trace.time[0] if len(time) else 0.0
+            plot_channel(
+                self.plot, time, channel, pg.intColor(index), run_id, offset=offset
+            )
         if self.series:
             self.plot.setLabel(
                 "left",
                 self.channels.currentText(),
-                units=self.series[0][2].unit or None,
+                units=tr(self.series[0][2].unit) or None,
             )
 
     def jump(self):
@@ -248,11 +292,18 @@ class CompareView(QWidget):
             self.status.setText(tr("invalid_value"))
             return
         selected = self.run_selector.currentText()
-        for run_id, time, _channel in self.series:
-            if run_id == selected:
-                index = int(np.argmin(np.abs(time - target)))
-                self.redraw()
-                self.plot.addItem(pg.InfiniteLine(pos=time[index], angle=90))
-                self.status.setText(f"{tr('sample')} {index} · {number(time[index])} s")
-                self.open_sample(self.runs[run_id], index)
-                return
+        bundle = self.runs.get(selected)
+        if bundle is None:
+            self.status.setText(tr("no_bundle"))
+            return
+        try:
+            time, _ = sample_clock(bundle, selected, self.alignment.currentData())
+        except ValueError as exc:
+            self.status.setText(str(exc))
+            return
+        index = int(np.argmin(np.abs(time - target)))
+        if self.series:
+            self.redraw()
+            self.plot.addItem(pg.InfiniteLine(pos=time[index], angle=90))
+        self.status.setText(f"{tr('sample')} {index} · {number(time[index])} s")
+        self.open_sample(bundle, index, bundle.provenance.get("run_id", selected))

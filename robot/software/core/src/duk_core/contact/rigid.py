@@ -28,6 +28,60 @@ class RigidSolution:
     feasibility: ContactFeasibility
 
 
+def _cone_split(load, effort, modes, friction, loop_rows, tolerance):
+    """Find an affine reaction split in the product of the wheel cones."""
+    if not effort.size:
+        return effort
+    _, singular, axes = np.linalg.svd(load, full_matrices=True)
+    rank = np.count_nonzero(
+        singular > np.finfo(float).eps * max(load.shape) * singular[0]
+    )
+    null = axes[rank:].T
+    if not null.size:
+        return effort
+    wheels = []
+    offset = loop_rows
+    for mode, mu in zip(modes, friction, strict=True):
+        if mode == "inactive":
+            continue
+        width = 3 if mode == "rolling" else 1
+        normal = offset + width - 1
+        if effort[normal] < -tolerance and np.allclose(null[normal], 0, atol=1e-14):
+            return effort
+        wheels.append((slice(offset, offset + width), mu))
+        offset += width
+
+    # Douglas–Rachford projection with the affine projection as the candidate,
+    # so every candidate preserves the generalized effort.
+    iterate = effort.copy()
+    for _ in range(512):
+        candidate = effort + null @ (null.T @ (iterate - effort))
+        projected = 2 * candidate - iterate
+        feasible = True
+        for indices, mu in wheels:
+            block = candidate[indices]
+            normal = block[-1]
+            if (
+                normal < -tolerance
+                or mu * normal - np.linalg.norm(block[:-1]) < -tolerance
+            ):
+                feasible = False
+            block = projected[indices]
+            n = block[-1]
+            if len(block) == 1:
+                block[-1] = max(n, 0)
+                continue
+            tangent = np.linalg.norm(block[:2])
+            if n < 0 or tangent > mu * n:
+                n = max(0, (n + mu * tangent) / (1 + mu**2))
+                block[:2] *= mu * n / tangent if tangent else 0
+                block[2] = n
+        if feasible:
+            return candidate
+        iterate += projected - candidate
+    return effort
+
+
 @dataclass(frozen=True, slots=True)
 class RigidContact:
     """Per-wheel modes in left/right order.
@@ -95,15 +149,34 @@ class RigidContact:
         system = np.block([[mass, -load], [constraint, np.zeros((count, count))]])
         solution, _, rank, _ = np.linalg.lstsq(system, np.r_[rhs, target], rcond=None)
         a, multipliers = np.split(solution, [len(mass)])
-        loop, left, right = np.split(
-            multipliers, [len(loop_target), len(loop_target) + bases[0].shape[1]]
-        )
-        forces = np.stack((bases[0] @ left, bases[1] @ right))
+
+        def split(reactions):
+            loop, left, right = np.split(
+                reactions, [len(loop_target), len(loop_target) + bases[0].shape[1]]
+            )
+            return loop, np.stack((bases[0] @ left, bases[1] @ right))
+
+        loop, forces = split(multipliers)
         normal = forces[:, 2]
         margin = friction * normal - np.linalg.norm(forces[:, :2], axis=1)
         dyn_residual = mass @ a - load @ multipliers - rhs
         constraint_residual = constraint @ a - target
         tol = self.tolerance
+        consistent = np.all(np.abs(dyn_residual) <= tol) and np.all(
+            np.abs(constraint_residual) <= tol
+        )
+        if (
+            consistent
+            and rank < len(system)
+            and (min(normal) < -tol or min(margin) < -tol)
+        ):
+            multipliers = _cone_split(
+                load, multipliers, self.active_set, friction, len(loop_target), tol
+            )
+            loop, forces = split(multipliers)
+            normal = forces[:, 2]
+            margin = friction * normal - np.linalg.norm(forces[:, :2], axis=1)
+            dyn_residual = mass @ a - load @ multipliers - rhs
         report = ContactFeasibility(
             bool(
                 np.all(normal >= -tol)

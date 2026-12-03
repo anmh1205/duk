@@ -126,6 +126,14 @@ class Trace:
         for name, value in normalized.items():
             self._rows[name].append(value)
 
+    def append_event(self, channel: str, event) -> None:
+        """Attach a discrete event to the last sample without adding a state."""
+        if self._channels is not None:
+            raise RuntimeError("Trace is frozen")
+        if self._spec[channel][2] != "event" or not self._times:
+            raise ValueError("Expected a recorded event channel")
+        self._rows[channel][-1].append(json_value(event))
+
     def freeze(self, *, terminal_reason: str | None = None) -> "Trace":
         if self._channels is None:
             self._channels = self.channels

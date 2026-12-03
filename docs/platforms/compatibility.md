@@ -12,7 +12,7 @@ This page records **verified development-environment combinations**, not broad p
 | arm64 | Humble | Ubuntu 24.04 ARM | CI verified |
 | amd64 | Jazzy | Ubuntu 26.04 | CI verified |
 
-The four ROS/architecture matrix jobs build the Compose image natively on the corresponding GitHub-hosted CPU architecture, start it, wait for health, verify the non-root user and Python/ROS environment, run `colcon build` and run the core unit tests.
+The four ROS/architecture matrix jobs build the Compose image on native GitHub-hosted runners, start it, wait for health and run the full verifier. The verifier checks the non-root user and Python/ROS environment, builds the ROS workspace, starts Qt offscreen, and runs the core and workbench tests and the whole-body priority baseline. [Environment verification](../development/environment.md#environment-verification).
 
 The Ubuntu 26.04 job additionally verifies that the same Jazzy Compose development environment can be built and exercised from an Ubuntu 26.04 amd64 host. This validates the container boundary against that host release; it does not mean the ROS distribution itself is installed natively on Ubuntu 26.04.
 

@@ -9,16 +9,17 @@ from .runner import run_experiment, run_scenario
 from .schema import ExperimentSpec, load_spec, thaw
 
 
-def _report(name, bundle, acceptance=None):
+def _report(name, bundle):
     print(f"{name} [{bundle.terminal_reason}]")
     print(f"{'Metric':<30} {'Value':<20} Acceptance")
     for metric, value in bundle.metrics.items():
         rendered = f"{value:.7g}" if type(value) is float else json.dumps(thaw(value))
-        flag = (
-            ""
-            if acceptance is None or metric not in acceptance
-            else ("pass" if acceptance[metric] else "fail")
-        )
+        verdict = bundle.acceptance.get(metric)
+        flag = "" if verdict is None else ("pass" if verdict else "fail")
+        if flag:
+            flag += (
+                f" {json.dumps(thaw(bundle.acceptance_bounds[metric]), sort_keys=True)}"
+            )
         print(f"{metric:<30} {rendered:<20} {flag}")
 
 
@@ -72,14 +73,14 @@ def main(registry, argv=None):
                 additional_metrics=metrics,
             ):
                 result.bundle.save(output / result.name)
-                _report(result.name, result.bundle, result.acceptance)
-                passed &= all(result.acceptance.values())
+                _report(result.name, result.bundle)
+                passed &= result.passed
             return int(not passed)
         bundle = run_scenario(
             spec, registry=registry, steps=steps or (), metrics=metrics
         )
         bundle.save(output)
         _report(output.name, bundle)
-        return 0
+        return int(bundle.terminal_reason == "contact_infeasible")
     except (OSError, ValueError) as exc:
         parser.exit(2, f"{exc}\n")

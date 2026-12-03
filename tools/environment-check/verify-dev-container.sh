@@ -118,7 +118,30 @@ if [[ "${mode}" == "--full" ]]; then
 
   (
     cd "${repo_root}"
-    python -m pytest -q -p no:cacheprovider robot/software/core/tests
+    export OPENBLAS_NUM_THREADS=1
+    export QT_QPA_PLATFORM=offscreen
+
+    python - <<'PY'
+import osqp
+import pinocchio
+import pyqtgraph
+from PySide6.QtWidgets import QApplication
+
+app = QApplication([])
+if app.platformName() != "offscreen":
+    raise SystemExit(f"unexpected Qt platform: {app.platformName()}")
+print(f"osqp={osqp.__version__}")
+print(f"pinocchio={pinocchio.__version__}")
+print(f"pyqtgraph={pyqtgraph.__version__}; Qt platform={app.platformName()}")
+PY
+
+    python -m pytest -q -p no:cacheprovider \
+      robot/software/core/tests applications/workbench/tests
+
+    benchmark_output="$(mktemp -d)"
+    trap 'rm -rf -- "${benchmark_output}"' EXIT
+    python -m duk_core.experiments run \
+      research/benchmarks/balancing/whole_body_priority.json --out "${benchmark_output}"
   )
 fi
 

@@ -68,12 +68,23 @@ def sample_interval(previous_time, t, packet):
         raise ValueError(
             "Estimator needs aligned sensor timestamps and increasing time"
         )
-    if packet.imu is not None and (
-        packet.imu.frame != "torso"
-        or not _valid_vector(packet.imu.angular_rate, 3)
-        or not _valid_vector(packet.imu.specific_force, 3)
-    ):
-        raise ValueError("Expected finite IMU vectors in torso axes")
+    interval = getattr(packet, "interval_imu", None)
+    imu_samples = [packet.imu]
+    if interval is not None:
+        if (
+            previous_time is None
+            or interval.start != previous_time
+            or (interval.sample is not None and interval.sample.time != t)
+        ):
+            raise ValueError("Estimator needs an aligned interval IMU sample")
+        imu_samples.append(interval.sample)
+    for sample in imu_samples:
+        if sample is not None and (
+            sample.frame != "torso"
+            or not _valid_vector(sample.angular_rate, 3)
+            or not _valid_vector(sample.specific_force, 3)
+        ):
+            raise ValueError("Expected finite IMU vectors in torso axes")
     if packet.encoders is not None and (
         packet.encoders.joints != ("AB_L", "AB_R", "wheel_L", "wheel_R")
         or not _valid_vector(packet.encoders.position, 4)

@@ -1,5 +1,7 @@
 """Compose post-run metric factories with the experiment registry."""
 
+from decimal import Decimal
+
 import numpy as np
 
 from ..dynamics.inverse import static_equilibrium
@@ -39,6 +41,23 @@ def _control(context, measure):
     return measure(context.trace.time, reports) if reports is not None else 0
 
 
+def _contact_measure(context, name, measure):
+    values = _channel(context, name)
+    valid = _channel(context, "contact_geometry_valid")
+    if valid is None:
+        return measure(values)
+    return measure(values[valid]) if valid.any() else None
+
+
+def _formulation_error(context, quantity):
+    reference = context.reference
+    if reference is not None and reference.terminal_reason == "contact_infeasible":
+        return None
+    return mechanics.formulation_agreement(
+        context.plant, context.trace, reference.trace if reference is not None else None
+    )[quantity]
+
+
 def _samples(context):
     estimates = _channel(context, "estimate")
     if estimates is None:
@@ -48,6 +67,65 @@ def _samples(context):
 
 def _estimator_count(context, predicate):
     return sum(predicate(sample) for _, sample in _samples(context))
+
+
+def _drive_slip(context):
+    threshold = context.settings.get("drive_slip_threshold")
+    if threshold is None:
+        return None, []
+    onset = next(
+        (
+            event["effective_time"]
+            for row in _channel(context, "schedule")
+            for event in row
+            if event["field"] == "controller.torque"
+        ),
+        None,
+    )
+    samples = []
+    if onset is not None:
+        speeds = np.linalg.norm(_channel(context, "slip_velocities"), axis=-1)
+        forces = _channel(context, "contact_forces")[:, :, 2]
+        contact_threshold = (
+            context.spec.data["sensors"]
+            .get("settings", {})
+            .get("contact_force_threshold")
+        )
+        if contact_threshold is None:
+            return onset, []
+        for i, sample in _samples(context):
+            time = context.trace.time[i]
+            slipping = (speeds[i] > threshold) & (forces[i] > contact_threshold)
+            if (
+                time >= onset
+                and np.any(slipping)
+                and sample["imu_available"]
+                and sample["encoders_available"]
+            ):
+                samples.append((time, slipping, sample))
+    return onset, samples
+
+
+def _drive_rejection_delay(context):
+    onset, samples = _drive_slip(context)
+    return next(
+        (
+            float(Decimal(str(time)) - Decimal(str(onset)))
+            for time, slipping, sample in samples
+            if np.all(np.asarray(sample["slip"])[slipping])
+        ),
+        None,
+    )
+
+
+def _drive_slip_updates(context):
+    _, samples = _drive_slip(context)
+    if not samples:
+        return None
+    return sum(
+        int(np.count_nonzero(slipping & sample["rolling"]))
+        for _, slipping, sample in samples
+    )
 
 
 def _estimate_error(context, measure):
@@ -73,7 +151,11 @@ def _estimate_error(context, measure):
             errors.append(estimation.nees(error, sample["covariance"]))
     if not errors:
         return None
-    return float(np.mean(errors)) if measure == "nees" else estimation.rmse(errors)
+    if measure in ("mean_nees", "peak_nees"):
+        if not np.isfinite(errors).all():
+            return None
+        return float(np.mean(errors) if measure == "mean_nees" else np.max(errors))
+    return estimation.rmse(errors)
 
 
 def _qp_priority(context):
@@ -93,8 +175,24 @@ def benchmark_registry():
     registry.metrics.update(
         {
             "energy_drift": lambda c: mechanics.energy_drift(_channel(c, "energy")),
-            "penetration": lambda c: mechanics.penetration(_channel(c, "gaps")),
-            "peak_slip": lambda c: mechanics.peak_slip(_channel(c, "slip_velocities")),
+            "penetration": lambda c: _contact_measure(c, "gaps", mechanics.penetration),
+            "peak_slip": lambda c: _contact_measure(
+                c, "slip_velocities", mechanics.peak_slip
+            ),
+            "max_damped_mode_gain": lambda c: (
+                max(c.refinement.damped_mode_gains)
+                if c.refinement is not None
+                and c.refinement.damped_mode_gains
+                and None not in c.refinement.damped_mode_gains
+                else None
+            ),
+            "damped_mode_gains": lambda c: (
+                list(
+                    zip(c.refinement.steps, c.refinement.damped_mode_gains, strict=True)
+                )
+                if c.refinement is not None and c.refinement.damped_mode_gains
+                else None
+            ),
             "constraint_residual": lambda c: (
                 mechanics.constraint_residual(_channel(c, "loop_residual"))
                 if _channel(c, "loop_residual") is not None
@@ -133,7 +231,10 @@ def benchmark_registry():
             "priority_violation": _qp_priority,
             "orientation_rmse": lambda c: _estimate_error(c, "orientation"),
             "velocity_rmse": lambda c: _estimate_error(c, "velocity"),
-            "mean_nees": lambda c: _estimate_error(c, "nees"),
+            "mean_nees": lambda c: _estimate_error(c, "mean_nees"),
+            "peak_nees": lambda c: _estimate_error(c, "peak_nees"),
+            "drive_onset_rejection_delay": _drive_rejection_delay,
+            "drive_slip_updates": _drive_slip_updates,
             "slip_rejections": lambda c: _estimator_count(
                 c, lambda sample: any(sample["slip"])
             ),
@@ -151,11 +252,14 @@ def benchmark_registry():
         )
     for quantity in ("pose", "velocity"):
         registry.metrics[f"formulation_{quantity}_error"] = lambda c, key=quantity: (
-            mechanics.formulation_agreement(
-                c.plant, c.trace, c.reference.trace if c.reference is not None else None
-            )[key]
+            _formulation_error(c, key)
         )
     for quantity in ("pose", "velocity", "energy", "peak_slip", "event_time"):
+        registry.metrics[f"max_{quantity}_error"] = lambda c, key=quantity: (
+            convergence.max_error(c.refinement, key)
+            if c.refinement is not None
+            else None
+        )
         registry.metrics[f"{quantity}_errors"] = lambda c, key=quantity: (
             list(convergence.errors_at_steps(c.refinement, key).items())
             if c.refinement is not None

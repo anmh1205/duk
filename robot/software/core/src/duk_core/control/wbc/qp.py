@@ -123,13 +123,22 @@ class QPSolver:
             ):
                 status = "infeasible_bounds"
                 break
-            hessian, linear = J.T @ J, -J.T @ target
-            objective_scale = max(1.0, np.max(np.abs(hessian)), np.max(np.abs(linear)))
-            solver = osqp.OSQP()
+            row_scale = max(
+                np.max(np.abs(J), initial=0), np.max(np.abs(target), initial=0)
+            )
+            cost_rows, cost_target = (
+                (J / row_scale, target / row_scale) if row_scale else (J, target)
+            )
+            hessian, linear = cost_rows.T @ cost_rows, -cost_rows.T @ cost_target
+            objective_scale = max(np.max(np.abs(hessian)), np.max(np.abs(linear)))
+            if objective_scale:
+                hessian /= objective_scale
+                linear /= objective_scale
             try:
+                solver = osqp.OSQP()
                 solver.setup(
-                    P=sparse.csc_matrix(np.triu(hessian / objective_scale)),
-                    q=linear / objective_scale,
+                    P=sparse.csc_matrix(np.triu(hessian)),
+                    q=linear,
                     A=sparse.csc_matrix(A),
                     l=low,
                     u=high,
@@ -142,7 +151,7 @@ class QPSolver:
                 if guess is not None:
                     solver.warm_start(x=guess)
                 result = solver.solve()
-            except (ValueError, RuntimeError) as exc:
+            except Exception as exc:
                 statuses.append(str(exc))
                 status = "solver_error"
                 break
@@ -165,6 +174,25 @@ class QPSolver:
             priority = max((lock.violation(x) for lock in locks), default=0.0)
             if max(priority, *residuals.values(), 0.0) > self.tolerance:
                 status = "residual_failure"
+                break
+            dual = result.y
+            if dual is None or not np.isfinite(dual).all():
+                status = "optimality_failure"
+                break
+            gradient = hessian @ x + linear + A.T @ dual
+            value = A @ x
+            # Projection checks the dual's signs and complementarity, including
+            # unrestricted equality multipliers and one-sided bounds.
+            dual_residual = value - np.clip(value + dual, low, high)
+            optimality = max(
+                np.max(np.abs(gradient), initial=0),
+                np.max(np.abs(dual_residual), initial=0),
+            )
+            residuals["optimality"] = max(
+                residuals.get("optimality", 0.0), float(optimality)
+            )
+            if optimality > self.tolerance:
+                status = "optimality_failure"
                 break
             guess = x
             achieved = J @ x

@@ -26,10 +26,17 @@ class EncoderSample:
 
 
 @dataclass(frozen=True, slots=True)
+class ImuInterval:
+    start: float
+    sample: ImuSample | None
+
+
+@dataclass(frozen=True, slots=True)
 class SensorSample:
     imu: ImuSample | None
     encoders: EncoderSample | None
     contacts: tuple[bool, bool] = (False, False)
+    interval_imu: ImuInterval | None = None
 
 
 def _sensor_vector(value, count, *, nonnegative=False):
@@ -82,6 +89,23 @@ class IMU:
             + np.cross(angular, v[:3])
             - torso.R.T @ plant.duk.model.gravity
         )
+        return self._noisy_sample(t, angular, specific)
+
+    def sample_interval(self, t, plant, start, q, v):
+        """Synthesize delta angle and specific-force impulse over one interval."""
+        t0, q0, v0 = start
+        dt = t - t0
+        base = plant.duk.model.bodies[0].joint
+        delta = plant.difference(q0, q)
+        mid = base.transform(plant.integrate(q0, delta, 0.5)[:7]).R
+        velocity0 = base.transform(q0[:7]).R @ v0[:3]
+        velocity1 = base.transform(q[:7]).R @ v[:3]
+        acceleration = (velocity1 - velocity0) / dt
+        return self._noisy_sample(
+            t, delta[3:6] / dt, mid.T @ (acceleration - plant.duk.model.gravity)
+        )
+
+    def _noisy_sample(self, t, angular, specific):
         return ImuSample(
             t,
             angular + self.gyro_bias + self._rng.normal(scale=self.gyro_noise),
@@ -141,6 +165,14 @@ class SyntheticSensors:
         value = self.contact_force_threshold
         if value is not None and (not np.isfinite(value) or value < 0):
             raise ValueError("Contact switch threshold must be finite and nonnegative")
+
+    def sample_interval(self, t, plant, start, q, v):
+        sample = (
+            None
+            if self.imu_dropout
+            else self.imu.sample_interval(t, plant, start, q, v)
+        )
+        return ImuInterval(start[0], sample)
 
     def sample(
         self,

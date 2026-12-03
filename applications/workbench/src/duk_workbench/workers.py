@@ -1,7 +1,7 @@
 """Thread ownership and cooperative cancellation for workbench jobs."""
 
 from queue import Empty, Queue
-from threading import Event
+from threading import Event, Lock
 from time import monotonic
 
 from PySide6.QtCore import QObject, Qt, QThread, Signal
@@ -37,16 +37,28 @@ class Task(QThread):
 
 
 class RunThread(QThread):
-    snapshot = Signal(object)
     result = Signal(object)
     error = Signal(str)
     schedule_error = Signal(str)
+    schedule_accepted = Signal(object)
 
     def __init__(self, spec, *, prepare, interactive):
         super().__init__()
         self.spec, self.interactive = spec, interactive
         self.session = SimulationSession(prepare=prepare)
         self.commands = Queue()
+        self._snapshot_lock = Lock()
+        self._snapshot = None
+
+    def publish(self):
+        snapshot = self.session.snapshot()
+        with self._snapshot_lock:
+            self._snapshot = snapshot
+
+    def take_snapshot(self):
+        with self._snapshot_lock:
+            snapshot, self._snapshot = self._snapshot, None
+        return snapshot
 
     def submit(self, action, *args):
         self.commands.put((action, args))
@@ -62,7 +74,7 @@ class RunThread(QThread):
             moving, target, published = not self.interactive, None, 0.0
             if not moving:
                 session.pause()
-            self.snapshot.emit(session.snapshot())
+            self.publish()
             while session.status in ("running", "paused"):
                 try:
                     action, args = self.commands.get(block=not moving)
@@ -73,7 +85,7 @@ class RunThread(QThread):
                 if action == "schedule":
                     try:
                         session.add_schedule(*args)
-                        self.schedule_error.emit("")
+                        self.schedule_accepted.emit(args)
                     except (RuntimeError, ValueError) as exc:
                         self.schedule_error.emit(str(exc))
                     continue
@@ -89,7 +101,7 @@ class RunThread(QThread):
                     else:
                         if session.status == "running":
                             session.pause()
-                        self.snapshot.emit(session.snapshot())
+                        self.publish()
                 if moving and session.status in ("running", "paused"):
                     session.step()
                     if (
@@ -99,8 +111,8 @@ class RunThread(QThread):
                     ):
                         session.pause()
                         moving = False
-                    if not moving or monotonic() - published >= 0.15:
-                        self.snapshot.emit(session.snapshot())
+                    if not moving or monotonic() - published >= 0.10:
+                        self.publish()
                         published = monotonic()
             bundle = session.finish()
             self.result.emit(bundle)
@@ -110,6 +122,8 @@ class RunThread(QThread):
 
 class TaskHub(QObject):
     """Own all worker lifetimes through window shutdown."""
+
+    drained = Signal()
 
     def __init__(self, parent):
         super().__init__(parent)
@@ -126,6 +140,8 @@ class TaskHub(QObject):
         worker = self.sender()
         self.active.discard(worker)
         worker.deleteLater()
+        if self.closing and not self.active:
+            self.drained.emit()
 
     def task(self, work, *, result, error, stopped=None):
         worker = Task(work)
@@ -146,8 +162,5 @@ class TaskHub(QObject):
 
     def shutdown(self):
         self.closing = True
-        workers = tuple(self.active)
-        for worker in workers:
+        for worker in tuple(self.active):
             worker.cancel()
-        for worker in workers:
-            worker.wait()

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import QSignalBlocker
+from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QFileDialog,
@@ -14,14 +14,12 @@ from PySide6.QtWidgets import (
     QSpinBox,
     QSplitter,
     QTabWidget,
-    QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
-from duk_core.experiments.bundle import RunBundle, input_hashes
-from duk_core.experiments.runner import build_plant
+from duk_core.experiments.bundle import RunBundle
 from duk_core.multibody.algorithms import (
     forward_kinematics,
     frame_jacobian,
@@ -29,8 +27,22 @@ from duk_core.multibody.algorithms import (
 )
 from duk_core.robot.parameters import SIDES
 
-from .i18n import display, number, tr
-from .widgets import buttons, plot_widget
+from .i18n import (
+    display,
+    model_label,
+    number,
+    parameter_status,
+    run_identity,
+    show_diagnostic,
+    tr,
+)
+from .widgets import (
+    EvidenceTree,
+    buttons,
+    contact_failure,
+    contact_summary,
+    plot_widget,
+)
 
 
 @dataclass(frozen=True)
@@ -41,6 +53,8 @@ class Inspection:
     loop: np.ndarray | None
     mass_condition: float
     segments: np.ndarray
+    feasibility: dict | None
+    rejected: tuple | None
 
 
 def inspect_sample(plant, bundle, index):
@@ -82,6 +96,11 @@ def inspect_sample(plant, bundle, index):
         }
         for side, wheel in enumerate(plant.duk.wheels)
     }
+    if "contact_geometry_valid" in channels:
+        for side, contact in enumerate(contacts.values()):
+            contact["contact_geometry_valid"] = bool(
+                channels["contact_geometry_valid"].values[index, side]
+            )
     segments = [
         (fk.world_transforms[body.parent].p, fk.world_transforms[index].p)
         for index, body in enumerate(model.bodies)
@@ -105,6 +124,10 @@ def inspect_sample(plant, bundle, index):
         residual,
         float(np.linalg.cond(terms.mass)),
         np.array(segments),
+        channels["contact_feasibility"].values[index]
+        if "contact_feasibility" in channels
+        else None,
+        contact_failure(bundle.trace.time, channels, index),
     )
 
 
@@ -174,18 +197,28 @@ class ModelView(QWidget):
         self.sample.valueChanged.connect(self.select)
         self.status = QLabel()
         self.status.setWordWrap(True)
-        self.tree = QTreeWidget()
+        self.identity = QLabel()
+        self.identity.setWordWrap(True)
+        self.identity.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        self.contact = QLabel()
+        self.contact.setWordWrap(True)
+        self.contact.hide()
+        self.tree = EvidenceTree()
         self.tree.setHeaderLabels([tr("model"), tr("value")])
-        self.tree.setColumnWidth(0, 310)
         self.skeleton = Skeleton()
         layout = QVBoxLayout(self)
         controls = buttons(("load_bundle", self.load))
         controls.addWidget(self.sample)
         layout.addLayout(controls)
+        layout.addWidget(self.identity)
         layout.addWidget(self.status)
+        layout.addWidget(self.contact)
         splitter = QSplitter()
         splitter.addWidget(self.tree)
         splitter.addWidget(self.skeleton)
+        splitter.setSizes([420, 440])
         layout.addWidget(splitter, 1)
 
     def load(self):
@@ -195,23 +228,18 @@ class ModelView(QWidget):
         if folder:
             self.hub.task(
                 lambda _: RunBundle.load(Path(folder)),
-                result=lambda bundle: self.open(bundle, 0),
-                error=self.status.setText,
+                result=lambda bundle: self.open(bundle, 0, run_id=Path(folder).name),
+                error=lambda error: show_diagnostic(self.status, error, "load_error"),
             )
 
-    def open(self, bundle, index):
+    def open(self, bundle, index, *, run_id=None):
         self.sample.setEnabled(False)
         self.status.setText(tr("running"))
         self.request += 1
         request = self.request
 
         def load_state(_):
-            if any(
-                bundle.provenance.get(key) != value
-                for key, value in input_hashes(bundle.spec).items()
-            ):
-                raise ValueError(tr("changed_inputs"))
-            plant = build_plant(bundle.spec)
+            plant = bundle.rebuild_plant()
             return plant, inspect_sample(plant, bundle, index)
 
         def receive(result):
@@ -219,6 +247,9 @@ class ModelView(QWidget):
                 return
             self.plant, details = result
             self.bundle = bundle
+            identity = bundle.provenance.get("run_id", run_id or tr("missing"))
+            self.identity.setText(run_identity(identity, bundle.trace, bundle))
+            self.identity.setToolTip(parameter_status(bundle.trace, bundle) or "")
             with QSignalBlocker(self.sample):
                 self.sample.setMaximum(len(bundle.trace.time) - 1)
                 self.sample.setValue(index)
@@ -245,13 +276,20 @@ class ModelView(QWidget):
 
     def show_error(self, error, request):
         if self.request == request:
-            self.status.setText(error)
+            show_diagnostic(self.status, error, "load_error")
             self.sample.setEnabled(self.bundle is not None)
 
     def render(self, details, index):
         self.tree.clear()
         self.status.setText(f"{tr('time')} · {number(self.bundle.trace.time[index])}")
-        root = QTreeWidgetItem(self.tree, [self.plant.duk.model.bodies[0].name])
+        warning = contact_summary(details.rejected)
+        if not warning and self.bundle.terminal_reason == "contact_infeasible":
+            warning = tr("contact_infeasible")
+        self.contact.setText(warning)
+        self.contact.setVisible(bool(warning))
+        body_name = self.plant.duk.model.bodies[0].name
+        root = QTreeWidgetItem(self.tree, [model_label(body_name)])
+        root.setToolTip(0, body_name)
         summary = QTreeWidgetItem(root, [tr("mass"), number(details.mass_condition)])
         summary.setToolTip(0, self.plant.formulation)
         if details.loop is not None:
@@ -263,9 +301,18 @@ class ModelView(QWidget):
         }
 
         def item(parent, key, name, values):
-            node = QTreeWidgetItem(parent, [f"{tr(key)} · {name}"])
+            label = " · ".join((tr(key), model_label(name))) if name else tr(key)
+            node = QTreeWidgetItem(parent, [label])
+            node.setToolTip(0, name or key)
             for field, value in values.items():
-                QTreeWidgetItem(node, [tr(field), _shown(value)])
+                child = QTreeWidgetItem(node, [tr(field), _shown(value)])
+                child.setToolTip(0, field)
+                child.setToolTip(1, child.text(1))
+            return node
+
+        feasibility = details.rejected[1] if details.rejected else details.feasibility
+        if feasibility:
+            item(root, "contact_feasibility", "", feasibility).setExpanded(True)
 
         model = self.plant.duk.model
         for body in model.bodies:

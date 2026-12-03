@@ -13,6 +13,10 @@ from .terrain import FlatTerrain, Terrain
 _NORMAL = np.array([0.0, 0.0, 1.0])
 
 
+class UndefinedWheelContact(ValueError):
+    """The disk does not have a unique support point or contact heading."""
+
+
 class WheelSpec(Protocol):
     body: int
     radius: float
@@ -36,7 +40,9 @@ def _disk_support(axle, radius, axle_rate):
     radial = _NORMAL - axle * axle[2]
     norm = np.linalg.norm(radial)
     if norm < 1e-8:
-        raise ValueError("Thin-disk contact is undefined for a vertical wheel axle")
+        raise UndefinedWheelContact(
+            "Thin-disk contact is undefined for a vertical wheel axle"
+        )
     unit = radial / norm
     radial_rate = -axle_rate * axle[2] - axle * axle_rate[2]
     return -radius * unit, -radius / norm * (radial_rate - unit * (unit @ radial_rate))
