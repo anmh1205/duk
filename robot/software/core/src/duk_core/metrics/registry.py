@@ -128,11 +128,15 @@ def _drive_slip_updates(context):
     )
 
 
-def _estimate_error(context, measure):
+def _estimate_error(context, measure, *, time=None):
     base = context.plant.duk.model.bodies[0].joint
     q, v = _channel(context, "q"), _channel(context, "v")
     errors = []
     for i, sample in _samples(context):
+        if time is not None and not np.isclose(
+            context.trace.time[i], time, rtol=0, atol=1e-12
+        ):
+            continue
         R = base.transform(q[i, :7]).R
         rotation = so3.log(np.asarray(sample["orientation"]).T @ R)
         velocity = R @ v[i, :3] - sample["velocity_world"]
@@ -233,6 +237,9 @@ def benchmark_registry():
             "velocity_rmse": lambda c: _estimate_error(c, "velocity"),
             "mean_nees": lambda c: _estimate_error(c, "mean_nees"),
             "peak_nees": lambda c: _estimate_error(c, "peak_nees"),
+            "nees_at_time": lambda c: _estimate_error(
+                c, "mean_nees", time=c.settings["nees_sample_time"]
+            ),
             "drive_onset_rejection_delay": _drive_rejection_delay,
             "drive_slip_updates": _drive_slip_updates,
             "slip_rejections": lambda c: _estimator_count(

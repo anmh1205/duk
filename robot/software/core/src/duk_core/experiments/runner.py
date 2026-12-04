@@ -18,6 +18,7 @@ from ..robot.duk import build_duk_tree
 from ..robot.geometry import load_leg_geometry_json
 from ..robot.parameters import load_synthetic
 from ..simulation.loop import sampled_run
+from ..simulation.sensors import sample_initial_error
 from ..simulation.session import SimulationSession
 from .bundle import RunBundle, hashes_for, input_hashes, provenance, read_inputs
 from .registry import settings, standard_registry
@@ -121,9 +122,14 @@ def _prepare_loop(spec, registry, cancelled, *, step=None):
     controller = _factory(
         registry.controllers, controller_spec["name"], "scenario.controller.name"
     )(nominal, period, **controller_spec.get("settings", {}))
+    estimator_settings = dict(estimator_spec.get("settings", {}))
+    if estimator_spec.get("sample_initial_error"):
+        estimator_settings["initial_error"] = sample_initial_error(
+            data["seed"], estimator_settings["initial_std"]
+        )
     estimator = _factory(
         registry.estimators, estimator_spec["name"], "scenario.estimator.name"
-    )(nominal, **estimator_spec.get("settings", {}))
+    )(nominal, **estimator_settings)
     sensors = _factory(registry.sensors, sensor_spec["name"], "scenario.sensors.name")(
         data.get("seed", 0), **sensor_spec.get("settings", {})
     )
@@ -445,6 +451,52 @@ def run_scenario(
     )
 
 
+def _evaluate(name, bundle, bounds):
+    accepted = {}
+    for metric, limit in bounds.items():
+        value = bundle.metrics[metric]
+        accepted[metric] = type(value) in (float, int) and limit.get(
+            "min", -np.inf
+        ) <= value <= limit.get("max", np.inf)
+    bundle = replace(
+        bundle, acceptance_bounds=_freeze(bounds), acceptance=_freeze(accepted)
+    )
+    return Evaluation(name, bundle, accepted)
+
+
+def _ensemble_results(pending, means, seeds):
+    by_case = {}
+    for case, _, bundle in pending:
+        by_case.setdefault(case, []).append(bundle.metrics)
+    summaries = {}
+    for case, runs in by_case.items():
+        summary = {}
+        for name, source in means.items():
+            values = [run[source] for run in runs]
+            summary[name] = (
+                float(np.mean(values))
+                if all(
+                    type(value) in (int, float) and np.isfinite(value)
+                    for value in values
+                )
+                else None
+            )
+        summaries[case] = summary
+    for case, name, bundle in pending:
+        yield (
+            case,
+            name,
+            replace(
+                bundle,
+                metrics=_freeze(dict(bundle.metrics) | summaries[case]),
+                metric_settings=_freeze(
+                    dict(bundle.metric_settings)
+                    | {"ensemble_means": means, "ensemble_seeds": seeds}
+                ),
+            ),
+        )
+
+
 def run_experiment(
     spec,
     *,
@@ -455,9 +507,11 @@ def run_experiment(
     cancellation=None,
     on_refinement=None,
 ):
-    """Run baseline, variants and the Cartesian sweep sequentially per seed."""
+    """Run each seed's cases, deferring ensemble verdicts until all seeds finish."""
     data = spec.data
     metrics = tuple(dict.fromkeys((*data["metrics"], *additional_metrics)))
+    means = data.get("ensemble_means", {})
+    pending = []
     for seed in data["seeds"]:
         reference = None
         for name, case in spec.cases(sweep=sweep):
@@ -485,14 +539,9 @@ def run_experiment(
                 raise RunCancelled
             if reference is None:
                 reference = bundle
-            bounds = spec.acceptance_for(name)
-            accepted = {}
-            for metric, limit in bounds.items():
-                value = bundle.metrics[metric]
-                accepted[metric] = type(value) in (float, int) and limit.get(
-                    "min", -np.inf
-                ) <= value <= limit.get("max", np.inf)
-            bundle = replace(
-                bundle, acceptance_bounds=_freeze(bounds), acceptance=_freeze(accepted)
-            )
-            yield Evaluation(run_name, bundle, accepted)
+            if means:
+                pending.append((name, run_name, bundle))
+            else:
+                yield _evaluate(run_name, bundle, spec.acceptance_for(name))
+    for case, name, bundle in _ensemble_results(pending, means, data["seeds"]):
+        yield _evaluate(name, bundle, spec.acceptance_for(case))

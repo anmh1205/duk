@@ -10,6 +10,7 @@ from duk_core.estimation.ekf import FloatingBaseEKF
 from duk_core.experiments.schema import load_spec
 from duk_core.metrics.estimation import nees
 from duk_core.metrics.registry import benchmark_registry
+from duk_core.simulation.sensors import sample_initial_error
 from duk_core.spatial import so3
 
 _SPEC = _REPO / "research/benchmarks/estimation/slip_and_dropout.json"
@@ -27,22 +28,23 @@ def _setup(plant):
 def test_ekf_ensemble_nees_uses_so3_error_and_prior_draws(rolling_plant):
     spec, data, state, out, true_R = _setup(rolling_plant)
     settings = data["estimator"]["settings"]
-    std = np.asarray(settings["initial_std"])
+    imu = data["sensors"]["settings"]["imu"]
     period = data["control_period"]
     values = []
     for seed in spec.data["seeds"]:
-        error = np.random.default_rng(seed).normal(scale=std)
-        imu = dict(data["sensors"]["settings"]["imu"])
-        imu.update(gyro_bias=error[6:9], acceleration_bias=error[9:])
         sensors = benchmark_registry().sensors["synthetic"](
-            seed, **{**data["sensors"]["settings"], "imu": imu}
+            seed, **data["sensors"]["settings"]
         )
         estimator = FloatingBaseEKF(
             rolling_plant,
             **{
                 **settings,
-                "initial_orientation": so3.log(true_R @ so3.exp(-error[:3])),
-                "initial_velocity": -error[3:6],
+                "initial_orientation": so3.log(true_R),
+                "initial_gyro_bias": imu["gyro_bias"],
+                "initial_acceleration_bias": imu["acceleration_bias"],
+                "initial_error": sample_initial_error(seed, settings["initial_std"]),
+                "gyro_bias_walk": 0,
+                "acceleration_bias_walk": 0,
             },
         )
         for i in range(25):
@@ -53,10 +55,11 @@ def test_ekf_ensemble_nees_uses_so3_error_and_prior_draws(rolling_plant):
         residual = np.r_[
             so3.log(sample.orientation.T @ true_R),
             -sample.velocity_world,
-            imu["gyro_bias"] - sample.gyro_bias,
-            imu["acceleration_bias"] - sample.acceleration_bias,
+            np.asarray(imu["gyro_bias"]) - sample.gyro_bias,
+            np.asarray(imu["acceleration_bias"]) - sample.acceleration_bias,
         ]
         values.append(nees(residual, sample.covariance))
+    # One posterior per independent trial, at t = 24 control periods.
     interval = chi2.ppf([0.025, 0.975], 12 * len(values)) / len(values)
     average = np.mean(values)
     print(f"Ensemble NEES {average:.4f}, interval {interval}, seeds {values}")

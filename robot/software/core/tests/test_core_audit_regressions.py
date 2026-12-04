@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 from conftest import _REPO, _SYNTHETIC
 from numpy.testing import assert_allclose
+from scipy.stats import chi2
 
 from duk_core.contact.rigid import RigidContact
 from duk_core.control.wbc.constraints import Rows
@@ -27,6 +28,7 @@ from duk_core.metrics.registry import benchmark_registry
 from duk_core.robot.coordinates import ReducedState
 from duk_core.robot.parameters import load_synthetic
 from duk_core.simulation.loop import Observation, run_sampled
+from duk_core.spatial import so3
 
 _BENCHMARKS = _REPO / "research/benchmarks"
 _FREE = _BENCHMARKS / "dynamics/free_flight_conservation.json"
@@ -330,7 +332,6 @@ def test_drive_slip_consistency_and_rejection_timing(slip_benchmark):
         if not run.name.startswith("physical_slip"):
             continue
         metrics = run.bundle.metrics
-        assert metrics["mean_nees"] < 24
         assert (
             metrics["drive_onset_rejection_delay"]
             <= spec.baseline.data["control_period"]
@@ -346,6 +347,43 @@ def test_drive_slip_consistency_and_rejection_timing(slip_benchmark):
         orientation = base.transform(channels["q"].values[at_onset, :7]).R
         velocity = orientation @ channels["v"].values[at_onset, :3]
         assert abs(velocity[2] - reports[at_onset]["velocity_world"][2]) < 0.003
+
+
+def test_drive_slip_ensemble_nees_is_two_sided(slip_benchmark):
+    spec, runs = slip_benchmark
+    values = []
+    drive_runs = [run for run in runs if run.name.startswith("physical_slip--")]
+    checkpoint = 0.15
+    for run in drive_runs:
+        bundle = run.bundle
+        trace = bundle.trace
+        i = np.flatnonzero(trace.time == checkpoint)[0]
+        estimate = trace.channels["estimate"].values[i]
+        q = trace.channels["q"].values[i]
+        v = trace.channels["v"].values[i]
+        R = bundle.rebuild_plant().duk.model.bodies[0].joint.transform(q[:7]).R
+        imu = bundle.spec.data["sensors"]["settings"]["imu"]
+        error = np.r_[
+            so3.log(np.asarray(estimate["orientation"]).T @ R),
+            R @ v[:3] - estimate["velocity_world"],
+            np.asarray(imu["gyro_bias"]) - estimate["gyro_bias"],
+            np.asarray(imu["acceleration_bias"]) - estimate["acceleration_bias"],
+        ]
+        values.append(nees(error, estimate["covariance"]))
+    assert len(values) == len(spec.data["seeds"]) == 3
+    lo, hi = chi2.ppf([0.025, 0.975], 12 * len(values)) / len(values)
+    average = np.mean(values)
+    assert lo <= average <= hi, values
+    for run, value in zip(drive_runs, values, strict=True):
+        bundle = run.bundle
+        assert bundle.metrics["nees_at_time"] == pytest.approx(value)
+        assert bundle.metrics["ensemble_nees"] == pytest.approx(average)
+        assert bundle.metric_settings["nees_sample_time"] == checkpoint
+        assert bundle.metric_settings["ensemble_seeds"] == spec.data["seeds"]
+        assert dict(bundle.acceptance_bounds["ensemble_nees"]) == pytest.approx(
+            {"min": lo, "max": hi}
+        )
+        assert run.acceptance["ensemble_nees"]
 
 
 @pytest.mark.parametrize(

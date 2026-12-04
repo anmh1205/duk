@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "status": "synthetic_research_only",
-  "research_question": "Do the estimators reject encoder slip, and does the EKF reject drive slip within one control tick while remaining within the synthetic upper NEES bounds through IMU and encoder dropout? The drive-slip oracle counts rejected or accepted contacts above 0.009 m/s (three wheel-noise standard deviations). Mean NEES has an upper cap of twice the 12-state dimension, and peak NEES uses the rounded one-sample 0.999 chi-square quantile for 12 degrees of freedom as an engineering cap.",
+  "research_question": "Do the estimators reject encoder slip, and does the EKF reject drive slip within one control tick while reporting consistent uncertainty after IMU and encoder dropout? The drive-slip oracle counts rejected or accepted contacts above 0.009 m/s (three wheel-noise standard deviations). At the fixed 0.15 s checkpoint, average the 12-state NEES over the three independent prior and sensor draws and apply the central 95% chi-square interval (36 degrees of freedom divided by three). The drive-slip prior models a noisy standstill initialization with velocity standard deviation set to the declared 0.003 m/s wheel noise on each axis and constant IMU biases.",
   "baseline": {
     "schema_version": 1,
     "model": "duk",
@@ -45,12 +45,15 @@
     },
     "estimator": {
       "name": "ekf",
+      "sample_initial_error": false,
       "settings": {
         "initial_orientation": [
           0,
           0.05596709157140772,
           0
         ],
+        "initial_gyro_bias": [0, 0, 0],
+        "initial_acceleration_bias": [0, 0, 0],
         "initial_std": [
           0.02,
           0.02,
@@ -150,9 +153,13 @@
     "dropout_ticks",
     "peak_slip",
     "peak_nees",
+    "nees_at_time",
     "drive_onset_rejection_delay",
     "drive_slip_updates"
   ],
+  "ensemble_means": {
+    "ensemble_nees": "nees_at_time"
+  },
   "acceptance": {
     "velocity_rmse": {
       "max": 0.03
@@ -193,6 +200,17 @@
     {
       "name": "physical_slip",
       "overrides": {
+        "estimator.sample_initial_error": true,
+        "estimator.settings.initial_gyro_bias": [0, 0.01, 0],
+        "estimator.settings.initial_acceleration_bias": [0, 0, 0.025],
+        "estimator.settings.initial_std": [
+          0.02, 0.02, 0.02,
+          0.003, 0.003, 0.003,
+          0.02, 0.02, 0.02,
+          0.08, 0.08, 0.08
+        ],
+        "estimator.settings.gyro_bias_walk": 0,
+        "estimator.settings.acceleration_bias_walk": 0,
         "contact": {
           "name": "compliant",
           "stiffness": 22000,
@@ -253,11 +271,9 @@
         ]
       },
       "acceptance": {
-        "mean_nees": {
-          "max": 24
-        },
-        "peak_nees": {
-          "max": 32.91
+        "ensemble_nees": {
+          "min": 7.111960520266352,
+          "max": 18.14576454393774
         },
         "drive_onset_rejection_delay": {
           "max": 0.01
@@ -269,6 +285,7 @@
     }
   ],
   "metric_settings": {
-    "drive_slip_threshold": 0.009
+    "drive_slip_threshold": 0.009,
+    "nees_sample_time": 0.15
   }
 }

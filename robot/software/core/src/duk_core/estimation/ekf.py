@@ -20,6 +20,8 @@ class FloatingBaseEKF:
     Process noise arguments are continuous-time standard deviations per √Hz.
     Wheel noise is the independent per-contact velocity model error (m/s).
     Additional shared gyro noise enters the joint contact measurement covariance.
+    An optional initial_error offsets the nominal initial mean in these error
+    coordinates for a synthetic prior draw.
     """
 
     slip_noise_sigma = 3.0
@@ -43,6 +45,7 @@ class FloatingBaseEKF:
         initial_acceleration_bias=(0, 0, 0),
         contact_gyro_noise=0.0,
         use_height=False,
+        initial_error=0.0,
     ):
         if (
             not np.isfinite(
@@ -54,11 +57,12 @@ class FloatingBaseEKF:
         ):
             raise ValueError("Invalid wheel gating, measurement noise or dropout noise")
         self.plant = plant
-        self.R = so3.exp(vector(initial_orientation, 3))
-        self.velocity = vector(initial_velocity, 3)
+        error = vector(initial_error, 12)
+        self.R = so3.exp(vector(initial_orientation, 3)) @ so3.exp(-error[:3])
+        self.velocity = vector(initial_velocity, 3) - error[3:6]
         self.position = vector(initial_position, 3)
-        self.gyro_bias = vector(initial_gyro_bias, 3)
-        self.acceleration_bias = vector(initial_acceleration_bias, 3)
+        self.gyro_bias = vector(initial_gyro_bias, 3) - error[6:9]
+        self.acceleration_bias = vector(initial_acceleration_bias, 3) - error[9:12]
         self.P = np.diag(vector(initial_std, 12, minimum=0) ** 2)
         self._noise = np.diag(
             np.concatenate(

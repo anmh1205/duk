@@ -49,9 +49,15 @@ def _sensor_vector(value, count, *, nonnegative=False):
 
 
 def _seeded_generator(seed):
-    if not isinstance(seed, (int, np.integer)):
-        raise ValueError("Provide an explicit integer sensor seed")
+    if not isinstance(seed, (int, np.integer, np.random.SeedSequence)):
+        raise ValueError("Provide an explicit integer or SeedSequence sensor seed")
     return np.random.default_rng(seed)
+
+
+def sample_initial_error(seed: int, initial_std: ArrayLike) -> np.ndarray:
+    """Draw the 12-state synthetic EKF prior error independently of sensor noise."""
+    rng = _seeded_generator(np.random.SeedSequence(seed, spawn_key=(2,)))
+    return rng.normal(scale=_sensor_vector(initial_std, 12, nonnegative=True))
 
 
 class IMU:
@@ -60,7 +66,7 @@ class IMU:
     def __init__(
         self,
         *,
-        seed: int,
+        seed: int | np.random.SeedSequence,
         gyro_noise: ArrayLike,
         acceleration_noise: ArrayLike,
         gyro_bias: ArrayLike,
@@ -121,7 +127,7 @@ class JointEncoders:
     def __init__(
         self,
         *,
-        seed: int,
+        seed: int | np.random.SeedSequence,
         position_noise: ArrayLike,
         velocity_noise: ArrayLike,
         position_bias: ArrayLike,

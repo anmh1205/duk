@@ -280,7 +280,7 @@ _estimator = _choice_field(
                     },
                 )
             },
-            {},
+            {"sample_initial_error": _bool},
         ),
     },
 )
@@ -593,12 +593,14 @@ _experiment_schema = _object(
             _object({"path": _text, "values": _array(lambda *_: None, minimum=1)})
         ),
         "refinement_steps": _refinement,
+        "ensemble_means": lambda *_: None,
         "metric_settings": _object(
             {},
             {
                 "lean_threshold": _positive,
                 "tracking_target": _number,
                 "drive_slip_threshold": _positive,
+                "nees_sample_time": _nonnegative,
                 "refinement_state_error": _enum("endpoint", "trajectory_max"),
             },
         ),
@@ -675,14 +677,29 @@ class ExperimentSpec:
                 f"{root}.metric_settings.drive_slip_threshold",
                 "required by drive slip metrics",
             )
+        if "nees_at_time" in data["metrics"] and "nees_sample_time" not in data.get(
+            "metric_settings", {}
+        ):
+            _fail(
+                f"{root}.metric_settings.nees_sample_time", "required by nees_at_time"
+            )
         for field in ("seeds", "metrics"):
             if len(set(data[field])) != len(data[field]):
                 _fail(f"{root}.{field}", "duplicate entries")
+        ensemble_means = data.get("ensemble_means", {})
+        if not isinstance(ensemble_means, dict):
+            _fail(f"{root}.ensemble_means", "expected an object")
+        for name, source in ensemble_means.items():
+            path = f"{root}.ensemble_means.{name}"
+            _text(name, path)
+            if name in data["metrics"] or source not in data["metrics"]:
+                _fail(path, "expected a new metric name and a per-run source metric")
+        thresholds = dict.fromkeys((*data["metrics"], *ensemble_means), _threshold)
         _record(
             data["acceptance"],
             f"{root}.acceptance",
             {},
-            dict.fromkeys(data["metrics"], _threshold),
+            thresholds,
         )
         names = {"baseline"}
         for i, variant in enumerate(data.get("variants", [])):
@@ -701,7 +718,7 @@ class ExperimentSpec:
                     variant["acceptance"],
                     f"{path}.acceptance",
                     {},
-                    dict.fromkeys(data["metrics"], _threshold),
+                    thresholds,
                 )
             overrides = variant["overrides"]
             if not isinstance(overrides, dict) or not overrides:

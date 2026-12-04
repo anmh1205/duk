@@ -79,8 +79,9 @@ def _supervisor(plant, period, *, primary, fallback, fallback_after, recover_aft
 
 
 def _synthetic(seed, *, imu, encoders, **options):
+    encoder_stream = np.random.SeedSequence(seed, spawn_key=(1,))
     return SyntheticSensors(
-        IMU(seed=seed, **imu), JointEncoders(seed=seed + 1, **encoders), **options
+        IMU(seed=seed, **imu), JointEncoders(seed=encoder_stream, **encoders), **options
     )
 
 

@@ -256,6 +256,17 @@ A truth-driven scenario must explicitly choose the `truth` observation
 source, which the trace records. Truth used by offline error metrics is read
 from the recorded plant trace.
 
+An EKF scenario can set `estimator.sample_initial_error` to draw the initial
+error from its declared diagonal prior, `initial_std`. The draw offsets the
+configured initial attitude on SO(3) and the configured velocity and bias
+means additively. The synthetic IMU, encoders and initial-error draw use
+independent random streams derived from the run seed. In the drive-slip case
+the initial means describe the synthetic stance at rest, including the
+declared IMU bias means. The test models a noisy standstill initialization
+with the declared wheel velocity noise as the initial velocity standard
+deviation on each axis. The synthetic IMU biases are constant and the
+drive-slip scenario sets their process random walks to zero.
+
 ## Headless experiments and metrics
 
 A version 1 scenario declares the model and formulation, input-file paths,
@@ -305,9 +316,14 @@ and fallback time. RMS integrates squared signals on the actual sample
 grid, using held commands and piecewise-linear state errors. Estimator
 metrics include SO(3) orientation and world velocity RMSE and tangent-space
 NEES. A singular covariance at any sampled estimate makes the NEES summary
-undefined. The drive-slip measures use the recorded torque-change time,
-contact forces and slip to check the first rejection and count slipping
-contacts that still received rolling updates.
+undefined for that sample set. Per-run mean and peak NEES describe the
+recorded time series. The drive-slip benchmark uses `nees_at_time` at 0.15 s
+and takes its mean across seeds through `ensemble_means`. Each run bundle
+records the checkpoint, seeds, per-run score, ensemble score and applicable
+verdict. The [verification protocol](../research/verification-protocol.md)
+defines the two-sided interval. The drive-slip measures use the recorded
+torque-change time, contact forces and slip to check the first rejection
+and count slipping contacts that still received rolling updates.
 
 ## Verification
 
@@ -334,7 +350,7 @@ PYTHONPATH=robot/software/core/src python -m pytest -q robot/software/core/tests
 | [Reduced views](../../robot/software/core/tests/test_reduced_views.py) | Symmetric sagittal mass, bias, actuation, gaps and rolling rows against the planar Lagrangian oracle. The numerical and closed-form WIP linearizations agree at two synthetic hip angles and each upright has one positive pole and rank-four controllability. |
 | [Control numerics](../../robot/software/core/tests/test_control_numerics.py) | Zero-order hold, Riccati solutions, finite differences, weight validation and rejection of unstabilizable plants or unstable closed loops. |
 | [Phase 2b control](../../robot/software/core/tests/test_phase2b_control.py) | Static inverse-dynamics torque agreement, active friction limits, weighted versus strict priority, hard-task infeasibility, finite-difference task bias, supervisor transitions, and compliant lean recovery with truth-labelled observations. |
-| [Phase 2b estimation](../../robot/software/core/tests/test_phase2b_estimation.py) | Ensemble NEES against chi-square bounds, gyro and vertical accelerometer bias convergence, yaw covariance growth through dropout, and rejection of encoder-injected and drive-induced slip. |
+| [Phase 2b estimation](../../robot/software/core/tests/test_phase2b_estimation.py) | Two-sided static ensemble NEES at a fixed time, gyro and vertical accelerometer bias convergence, yaw covariance growth through dropout, and rejection of encoder-injected and drive-induced slip. |
 | [Phase 2b experiments](../../robot/software/core/tests/test_phase2b_experiments.py) | Validation of all seven specs, end-to-end free-flight and formulation agreement runs, portable bundle round trips, and time-weighted metrics on a nonuniform grid. |
 | [Core audit regressions](../../robot/software/core/tests/test_core_audit_regressions.py) | Infeasible lift-off, rigid reaction splitting, vertical-axle free flight, local RK4 stability and asymptotic order, scaled HQP and solver failure, translated position hold, dynamic NEES and slip timing, singular covariance, schedule validation, friction ownership and relocatable acceptance evidence. Runs the checked-in touchdown and rolling specs against their bounds. The rolling sweep is marked `slow`. |
 | [Layer dependencies](../../robot/software/core/tests/test_architecture.py) | Each package uses only its declared dependencies. The executable composes the runner and metrics registry. The library runner receives metrics through its registry. |
