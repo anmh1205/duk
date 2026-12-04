@@ -2,12 +2,15 @@
 
 from queue import Empty, Queue
 from threading import Event, Lock
-from time import monotonic
+from time import monotonic, sleep
 
 from PySide6.QtCore import QObject, Qt, QThread, Signal
 
 from duk_core.experiments.runner import RunCancelled
 from duk_core.simulation.session import SimulationSession
+
+_SIMULATION_SLICE = 0.008
+_GUI_HANDOFF = 0.008
 
 
 class Task(QThread):
@@ -75,7 +78,13 @@ class RunThread(QThread):
             if not moving:
                 session.pause()
             self.publish()
+            slice_deadline = monotonic() + _SIMULATION_SLICE
             while session.status in ("running", "paused"):
+                if monotonic() >= slice_deadline:
+                    # Small NumPy operations can keep the GIL across many ticks.
+                    # Give Qt's Python callbacks time to run between ticks.
+                    sleep(_GUI_HANDOFF)
+                    slice_deadline = monotonic() + _SIMULATION_SLICE
                 try:
                     action, args = self.commands.get(block=not moving)
                 except Empty:
