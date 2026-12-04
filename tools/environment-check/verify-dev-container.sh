@@ -124,7 +124,9 @@ if [[ "${mode}" == "--full" ]]; then
     python - <<'PY'
 import osqp
 import pinocchio
+import OpenGL
 import pyqtgraph
+import pyqtgraph.opengl  # noqa: F401  3D skeleton tab
 from PySide6.QtWidgets import QApplication
 
 app = QApplication([])
@@ -132,7 +134,7 @@ if app.platformName() != "offscreen":
     raise SystemExit(f"unexpected Qt platform: {app.platformName()}")
 print(f"osqp={osqp.__version__}")
 print(f"pinocchio={pinocchio.__version__}")
-print(f"pyqtgraph={pyqtgraph.__version__}; Qt platform={app.platformName()}")
+print(f"pyqtgraph={pyqtgraph.__version__}; PyOpenGL={OpenGL.__version__}; Qt platform={app.platformName()}")
 PY
 
     python -m pytest -q -p no:cacheprovider \

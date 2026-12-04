@@ -79,7 +79,10 @@ jobs:
             -f .local/simulation/compose.json exec -T dev bash -lc '
               set -e
               source /opt/ros/jazzy/setup.bash
-              transforms=$(timeout 30s ros2 topic echo --once --qos-durability transient_local /tf_static tf2_msgs/msg/TFMessage)
+              # Without a known publisher, echo falls back to best-effort QoS, which never
+              # receives the latched sample; wait for the publisher and request reliable.
+              timeout 60s bash -c "until ros2 topic info /tf_static 2>/dev/null | grep \"Publisher count: [1-9]\" > /dev/null; do sleep 1; done"
+              transforms=$(timeout 30s ros2 topic echo --once --qos-durability transient_local --qos-reliability reliable /tf_static tf2_msgs/msg/TFMessage)
               grep -Fq "frame_id: world" <<< "$transforms"
               for frame in base_link {left,right}_{ab,carrier,cd,wheel}_frame; do
                 grep -Fxq "  child_frame_id: $frame" <<< "$transforms"
