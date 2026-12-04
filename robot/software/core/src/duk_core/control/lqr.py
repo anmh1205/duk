@@ -35,14 +35,31 @@ def zoh(a: ArrayLike, b: ArrayLike, period: float) -> tuple[np.ndarray, np.ndarr
 def discrete_lqr(
     a: ArrayLike, b: ArrayLike, q: ArrayLike, r: ArrayLike, period: float
 ) -> LQRDesign:
-    """Design LQR with symmetric PSD state and PD effort costs."""
+    """Discretize the plant and design LQR for the feedback law u = -Kx."""
     ad, bd = zoh(a, b, period)
     q = weight_matrix(q, len(ad), "Q")
     r = weight_matrix(r, bd.shape[1], "R", positive=True)
-    p = solve_discrete_are(ad, bd, q, r)
+    # PBH criterion: each mode on or outside the unit circle must be controllable.
+    identity = np.eye(len(ad))
+    for eigenvalue in np.linalg.eigvals(ad):
+        if abs(eigenvalue) >= 1 and np.linalg.matrix_rank(
+            np.hstack((eigenvalue * identity - ad, bd))
+        ) < len(ad):
+            raise ValueError(
+                f"Discrete plant is not stabilizable: uncontrollable mode {eigenvalue}"
+            )
+    try:
+        p = solve_discrete_are(ad, bd, q, r)
+    except np.linalg.LinAlgError as exc:
+        raise ValueError("Could not solve the discrete Riccati equation") from exc
     k = np.linalg.solve(r + bd.T @ p @ bd, bd.T @ p @ ad)
-    residual = ad.T @ p @ (ad - bd @ k) - p + q
-    rho = np.max(abs(np.linalg.eigvals(ad - bd @ k)))
+    closed_loop = ad - bd @ k
+    rho = np.max(abs(np.linalg.eigvals(closed_loop)))
+    if not rho < 1:
+        raise ValueError(
+            f"LQR closed-loop spectral radius must be less than 1, got {rho}"
+        )
+    residual = ad.T @ p @ closed_loop - p + q
     return LQRDesign(
         ad,
         bd,

@@ -1,1 +1,1 @@
-"""Sensor-independent research estimators and replay helpers."""
+"""Floating-base estimators driven by simulated or supplied sensor packets."""

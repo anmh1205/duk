@@ -6,7 +6,7 @@ This directory owns established geometry and physical-data templates for DUK.
 
 [`duk_leg_geometry.json`](duk_leg_geometry.json) is the single source of leg
 dimensions, topology and coordinate conventions. Lengths use mm and stored angles
-use degrees. The core converts angles to radians.
+use degrees. The core converts lengths to metres and angles to radians.
 
 - A is the origin, (0,0).
 - +x points right and +y points up; CCW is positive.
@@ -32,12 +32,8 @@ solver-frame rotation or post-solution correction are stored in physical config.
 
 ## Unidentified planar parameters
 
-[`duk_planar_parameters.example.json`](duk_planar_parameters.example.json) is an
-**unidentified template**, not measured robot physics. All entries are `null`.
-The symbolic model keeps omitted/null values as variables. Copy it to ignored
-`.local/planar-parameters.json` to try identified values locally; never replace an
-unknown mass/inertia with zero just to make a simulation run.
-
-The [modeling reference](../../../docs/theory/modeling.md) defines the SI units,
-link CoM frames, generalized coordinates and candidate dynamics assumptions.
-Preview body dimensions/colors are not evidence for mass, inertia or mount data.
+[`duk_planar_parameters.example.json`](duk_planar_parameters.example.json) lists
+unidentified inputs. A complete floating-base parameter set also needs lateral
+mounts, transverse inertias and a declared provenance status. The
+[core reference](../../../docs/software/core.md) defines the SI units, link CoM
+frames and generalized coordinates.

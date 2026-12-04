@@ -19,8 +19,8 @@ from scipy.spatial.transform import Rotation
 from std_msgs.msg import String
 from tf2_msgs.msg import TFMessage
 
-from duk_core.modeling import load_leg_geometry_json, solve_leg_pose
-from duk_core.modeling.leg_linkage import LegGeometry
+from duk_core.robot.fourbar import solve_leg_pose
+from duk_core.robot.geometry import LegGeometry, load_leg_geometry_json
 
 ROOT = Path(__file__).resolve().parents[2]
 GEOMETRY_TOLERANCE_M = 1e-6
@@ -43,14 +43,14 @@ def scene_geometry_error(
     base = pose_matrix(model.pose) @ pose_matrix(link.pose)
     visuals = {v.name: v for v in link.visual}
     pose = solve_leg_pose(geometry, math.radians(q_deg))
-    radius = geometry.wheel_radius_mm / 1000
-    height = radius - pose.o[1] / 1000
+    radius = geometry.wheel_radius_m
+    height = radius - pose.o[1]
     errors = []
     for side, y in zip(("left", "right"), lateral_mounts_m, strict=True):
         expected = {}
         for point in "ABCDO":
             x, z = pose.point(point)
-            expected[point] = np.array([x / 1000, y, height + z / 1000])
+            expected[point] = np.array([x, y, height + z])
         for name, segment in (
             ("AB", "AB"),
             ("CD", "CD"),

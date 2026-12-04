@@ -1,14 +1,9 @@
-# VMware Gazebo / RViz preview
-
-For moving legs, independent angle controls and calculated motion plots, use the
-separate [RViz kinematic bench](kinematic-bench.md). This page describes the static
-Gazebo/RViz environment smoke test.
+# VMware Gazebo and RViz previews
 
 This opt-in ROS 2 Jazzy / Gazebo Harmonic environment exercises local Linux
 X11/XWayland graphics. The default Compose and Dev Container environment remains
 available. The preview uses the same development service and Dockerfile, with a
-separate `duk-jazzy-sim` Compose project so an existing notebook session is not
-replaced.
+separate `duk-jazzy-sim` Compose project alongside the base development service.
 
 ## First launch
 
@@ -54,11 +49,6 @@ reused. The host's numeric render-device group is added to the non-root user.
 Software mode does not map `/dev/dri` and explicitly enables Mesa software
 rendering. Ogre 1, disabled shadows, a compact world and a 20 FPS RViz setting
 keep the initial test modest.
-
-The simulation image removes Ubuntu Matplotlib's legacy `mpl_toolkits`
-namespace bootstrap so Python's PEP 420 discovery can select the venv's matching
-3D toolkit. Both system and venv Matplotlib 3D imports are checked; project Python
-dependencies still come from the venv.
 
 For a server-only test:
 
@@ -119,15 +109,13 @@ launch argument `output_dir` selects another output directory independently of
 the `geometry` JSON path. The robot is explicitly **static**, with no mass,
 inertia, actuators, controller,
 gait or balance claims. Gazebo's `/clock` is bridged into ROS; RViz uses simulation
-time. This smoke test does not validate closed-loop mechanism dynamics or wheel
-contact behavior.
+time. The preview verifies rendering and geometry integration.
 
 Geometry regression checks:
 
 ```bash
-PYTHONPATH=robot/software/core/src:robot/software/ros2_ws/src/duk_description \
-  python3 -m unittest discover \
-  -s robot/software/ros2_ws/src/duk_description/test -v
+PYTHONPATH=robot/software/core/src \
+  python -m pytest -q robot/software/ros2_ws/src/duk_description/test
 ```
 
 Runtime observations are recorded in [Platform compatibility](../platforms/compatibility.md).
@@ -146,5 +134,22 @@ the endpoints of the six segments per leg with the canonical Python pose in
 world coordinates. The geometry tolerance is one micrometre. For a preview
 launched with a custom angle or geometry file, pass the same values to the
 checker with `--angle-deg` and `--geometry`.
+
+## RViz cut-loop display tree
+
+The RViz-only preview publishes a single pose through `robot_state_publisher`.
+The URDF tree splits at joint C on each leg. The four-bar solver places the
+carrier and rocker so their copies of C coincide. The fixed frame is `world`,
+and the robot description is published on `/duk/kinematics/robot_description`.
+The tree includes the torso, upper links, carriers, rockers and wheels, with
+static transforms on `/tf_static`.
+
+```bash
+python3 tools/dev/duk-dev.py kinematics --angle-deg 90
+```
+
+Omit `--angle-deg` for the 75° pose. Add `--headless` to publish the description
+and TF without an RViz window. Use the same `stop` and `down` commands as for
+the Gazebo preview.
 
 [Development environment](environment.md) · [Simulation documentation](../simulation/README.md).

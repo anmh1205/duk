@@ -1,99 +1,73 @@
-"""RViz spanning tree of the four-bar; passive angles come from canonical FK.
-
-The C closure joint is deliberately cut in the URDF tree. It is closed
-geometrically by coupled joint states, not by a physics constraint or controller.
-"""
+"""Generate a fixed RViz pose with the four-bar cut at C on each side."""
 
 import math
+from collections.abc import Sequence
+from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from duk_core.modeling import load_leg_geometry_json, solve_leg_pose
-from duk_core.modeling.ground_contact import place_biped_on_ground
+from duk_core.robot.fourbar import solve_leg_pose
+from duk_core.robot.geometry import load_leg_geometry_json
 
-from .preview import LEG_PLANE_SPACING_M, WHEEL_WIDTH_M, build_preview, numbers
-
-
-def preview_grounding(geometry, left_pose, right_pose):
-    """One rigid body placement; preview spacing/width remain illustrative."""
-    return place_biped_on_ground(
-        geometry,
-        left_pose,
-        right_pose,
-        leg_spacing_mm=LEG_PLANE_SPACING_M * 1000,
-        wheel_width_mm=WHEEL_WIDTH_M * 1000,
-    )
+from .preview import (
+    DEFAULT_PREVIEW_ANGLE_DEG,
+    DISPLAY_WHEEL_WIDTH_M,
+    _build_preview,
+    numbers,
+)
 
 
-def joint_positions(geometry, left_q, right_q, *, wheel_spin_relative=None):
-    """All four relative URDF angles per side, from two independent leg q's."""
-    joints = {}
-    for index, (side, q) in enumerate((("left", left_q), ("right", right_q))):
-        pose = solve_leg_pose(geometry, q)
-        ab = math.atan2(pose.b[1], pose.b[0])
-        carrier = math.atan2(pose.c[1] - pose.b[1], pose.c[0] - pose.b[0])
-        dc = math.atan2(pose.c[1] - pose.d[1], pose.c[0] - pose.d[0])
-        joints.update(
-            {
-                side + "_ab_angle": ab,
-                side + "_carrier_relative": carrier - ab,
-                side + "_cd_angle": dc,
-                # Absolute wheel angle is held at zero; rolling is not imposed.
-                side + "_wheel_relative": -carrier
-                if wheel_spin_relative is None
-                else wheel_spin_relative[index],
-            }
-        )
-    return joints
-
-
-def build_kinematic_description(geometry_path, *, mounts_xyz_m=None):
-    """Reuse preview visuals, converting their origins into moving link frames."""
+def build_kinematic_description(
+    geometry_path: str | Path,
+    q_deg: float = DEFAULT_PREVIEW_ANGLE_DEG,
+    *,
+    mounts_xyz_m: Sequence[tuple[float, float, float]] | None = None,
+) -> str:
+    """Place the preview visuals on the cut-loop TF tree at one linkage angle."""
     geometry = load_leg_geometry_json(geometry_path)
-    reference_q = math.radians(75)
-    pose = solve_leg_pose(geometry, reference_q)
-    urdf, _, metadata = build_preview(geometry_path, 75, mounts_xyz_m=mounts_xyz_m)
+    q = math.radians(q_deg)
+    pose = solve_leg_pose(geometry, q)
+    urdf, _, metadata = _build_preview(
+        geometry_path, geometry, pose, q_deg, mounts_xyz_m
+    )
     robot = ET.fromstring(urdf)
-    robot.set("name", "duk_kinematic_bench")
-    # robot_state_publisher owns the internal tree; the bench broadcasts the
-    # moving world->base_link transform obtained from the two contact constraints.
-    robot.remove(robot.find("joint[@name='preview_mount']"))
-    robot.remove(robot.find("link[@name='world']"))
-    height = preview_grounding(geometry, pose, pose).body_height_mm / 1000
-    ab = math.atan2(pose.b[1], pose.b[0])
+    robot.set("name", "duk_kinematic_preview")
+    ab = geometry.ab_angle_rad(q)
     carrier = math.atan2(pose.c[1] - pose.b[1], pose.c[0] - pose.b[0])
     dc = math.atan2(pose.c[1] - pose.d[1], pose.c[0] - pose.d[0])
 
-    def moving_joint(name, parent, child, xyz):
+    def fixed_joint(name, parent, child, xyz, angle):
         ET.SubElement(robot, "link", name=child)
-        joint = ET.SubElement(robot, "joint", name=name, type="continuous")
+        joint = ET.SubElement(robot, "joint", name=name, type="fixed")
         ET.SubElement(joint, "parent", link=parent)
         ET.SubElement(joint, "child", link=child)
-        ET.SubElement(joint, "origin", xyz=numbers(xyz), rpy="0 0 0")
-        # CCW in (x,z) is rotation about negative ROS y.
-        ET.SubElement(joint, "axis", xyz="0 -1 0")
+        # Canonical CCW in (x, z) is rotation about negative ROS y.
+        ET.SubElement(joint, "origin", xyz=numbers(xyz), rpy=numbers((0, -angle, 0)))
 
     for side, (mx, y, mz) in zip(("left", "right"), metadata["leg_mounts_xyz_m"]):
         ab_frame, cd_frame = side + "_ab_frame", side + "_cd_frame"
         carrier_frame, wheel_frame = side + "_carrier_frame", side + "_wheel_frame"
-        moving_joint(side + "_ab_angle", "base_link", ab_frame, (mx, y, mz))
-        moving_joint(
+        fixed_joint(side + "_ab_angle", "base_link", ab_frame, (mx, y, mz), ab)
+        fixed_joint(
             side + "_carrier_relative",
             ab_frame,
             carrier_frame,
-            (geometry.ab_mm / 1000, 0, 0),
+            (geometry.ab_m, 0, 0),
+            carrier - ab,
         )
-        moving_joint(
+        fixed_joint(
             side + "_cd_angle",
             "base_link",
             cd_frame,
-            (mx + pose.d[0] / 1000, y, mz + pose.d[1] / 1000),
+            (mx + pose.d[0], y, mz + pose.d[1]),
+            dc,
         )
         sign = 1 if geometry.bco_body.o_side_of_bc == "left" else -1
-        moving_joint(
+        fixed_joint(
             side + "_wheel_relative",
             carrier_frame,
             wheel_frame,
-            (-geometry.bh_mm / 1000, 0, sign * geometry.oh_mm / 1000),
+            (-geometry.bh_m, 0, sign * geometry.oh_m),
+            -carrier,
         )
         for joint in list(robot.findall("joint")):
             name = joint.get("name")
@@ -114,7 +88,7 @@ def build_kinematic_description(geometry_path, *, mounts_xyz_m=None):
             origin = visual.find("origin")
             x, py, z = map(float, origin.get("xyz").split())
             roll, pitch, yaw = map(float, origin.get("rpy").split())
-            dx, dz = x - mx - anchor[0] / 1000, z - mz - anchor[1] / 1000
+            dx, dz = x - mx - anchor[0], z - mz - anchor[1]
             origin.set(
                 "xyz",
                 numbers(
@@ -133,11 +107,13 @@ def build_kinematic_description(geometry_path, *, mounts_xyz_m=None):
         ET.SubElement(weld, "parent", link=wheel_frame)
         ET.SubElement(weld, "child", link=marker_name)
         visual = ET.SubElement(marker, "visual", name=marker_name)
-        radius = geometry.wheel_radius_mm / 1000
+        radius = geometry.wheel_radius_m
+        # Place the display marker just outside the illustrative tire.
+        marker_y = DISPLAY_WHEEL_WIDTH_M / 2 + 0.003
         ET.SubElement(
             visual,
             "origin",
-            xyz=numbers((radius * 0.55, 0.021 if y > 0 else -0.021, 0)),
+            xyz=numbers((radius * 0.55, marker_y if side == "left" else -marker_y, 0)),
             rpy="0 0 0",
         )
         ET.SubElement(
@@ -147,4 +123,4 @@ def build_kinematic_description(geometry_path, *, mounts_xyz_m=None):
         )
         material = ET.SubElement(visual, "material", name=marker_name)
         ET.SubElement(material, "color", rgba="0.95 0.95 0.95 1")
-    return ET.tostring(robot, encoding="unicode"), height
+    return ET.tostring(robot, encoding="unicode")

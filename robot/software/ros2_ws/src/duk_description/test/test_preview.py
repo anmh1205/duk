@@ -7,7 +7,8 @@ import unittest
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from duk_core.modeling import load_leg_geometry_json, solve_leg_pose
+from duk_core.robot.fourbar import solve_leg_pose
+from duk_core.robot.geometry import load_leg_geometry_json
 from duk_description.preview import build_preview
 
 ROOT = next(
@@ -29,23 +30,23 @@ class PreviewGeometryTests(unittest.TestCase):
                 for side in ("left", "right"):
                     points = metadata["points_world_m"][side]
                     for name, value in points.items():
-                        self.assertAlmostEqual(value[0] * 1000, expected.point(name)[0])
+                        self.assertAlmostEqual(value[0], expected.point(name)[0])
                         self.assertAlmostEqual(
-                            (value[2] - metadata["mount_height_m"]) * 1000,
+                            value[2] - metadata["mount_height_m"],
                             expected.point(name)[1],
                         )
                     for start, end, length in (
-                        ("A", "B", geometry.ab_mm),
-                        ("C", "D", geometry.cd_mm),
-                        ("A", "D", geometry.ad_mm),
-                        ("B", "C", geometry.bc_mm),
-                        ("B", "H", geometry.bh_mm),
-                        ("O", "H", geometry.oh_mm),
-                        ("B", "O", geometry.bo_mm),
-                        ("C", "O", geometry.co_mm),
+                        ("A", "B", geometry.ab_m),
+                        ("C", "D", geometry.cd_m),
+                        ("A", "D", geometry.ad_m),
+                        ("B", "C", geometry.bc_m),
+                        ("B", "H", geometry.bh_m),
+                        ("O", "H", geometry.oh_m),
+                        ("B", "O", geometry.bo_m),
+                        ("C", "O", geometry.co_m),
                     ):
                         self.assertAlmostEqual(
-                            math.dist(points[start], points[end]) * 1000, length
+                            math.dist(points[start], points[end]), length
                         )
                     for name, start, end in (
                         ("AB", "A", "B"),
@@ -73,7 +74,7 @@ class PreviewGeometryTests(unittest.TestCase):
                             f"link/visual[@name='{side}_wheel']/geometry/cylinder"
                         ).get("radius")
                     )
-                    self.assertAlmostEqual(radius * 1000, geometry.wheel_radius_mm)
+                    self.assertAlmostEqual(radius, geometry.wheel_radius_m)
                     self.assertAlmostEqual(points["O"][2] - radius, 0)
                 self.assertEqual(sdf.find("model/static").text, "true")
                 self.assertIsNone(xml.find(".//inertial"))

@@ -1,0 +1,291 @@
+{
+  "schema_version": 1,
+  "status": "synthetic_research_only",
+  "research_question": "Do the estimators reject encoder slip, and does the EKF reject drive slip within one control tick while reporting consistent uncertainty after IMU and encoder dropout? The drive-slip oracle counts rejected or accepted contacts above 0.009 m/s (three wheel-noise standard deviations). At the fixed 0.15 s checkpoint, average the 12-state NEES over the three independent prior and sensor draws and apply the central 95% chi-square interval (36 degrees of freedom divided by three). The drive-slip prior models a noisy standstill initialization with velocity standard deviation set to the declared 0.003 m/s wheel noise on each axis and constant IMU biases.",
+  "baseline": {
+    "schema_version": 1,
+    "model": "duk",
+    "formulation": "reduced",
+    "parameter_path": "../../experiments/duk-v3/synthetic.json",
+    "geometry_path": "../../../robot/config/physical/duk_leg_geometry.json",
+    "terrain": {
+      "name": "flat",
+      "z0": 0
+    },
+    "initial_state": {
+      "name": "stance",
+      "hip_angle": 1.6580627893946132
+    },
+    "contact": {
+      "name": "rigid",
+      "active_set": [
+        "rolling",
+        "rolling"
+      ]
+    },
+    "friction": [
+      0.65,
+      0.65
+    ],
+    "integrator": {
+      "name": "rk4",
+      "substeps": 1
+    },
+    "control_period": 0.01,
+    "controller": {
+      "name": "constant",
+      "settings": {
+        "torque": [
+          -2.186997828944199,
+          -2.186997828944211,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    "estimator": {
+      "name": "ekf",
+      "sample_initial_error": false,
+      "settings": {
+        "initial_orientation": [
+          0,
+          0.05596709157140772,
+          0
+        ],
+        "initial_gyro_bias": [0, 0, 0],
+        "initial_acceleration_bias": [0, 0, 0],
+        "initial_std": [
+          0.02,
+          0.02,
+          0.02,
+          0.04,
+          0.04,
+          0.04,
+          0.02,
+          0.02,
+          0.02,
+          0.08,
+          0.08,
+          0.08
+        ],
+        "gyro_noise": 8e-05,
+        "acceleration_noise": 0.0025,
+        "gyro_bias_walk": 0.0001,
+        "acceleration_bias_walk": 0.001,
+        "contact_gyro_noise": 0.0008,
+        "wheel_noise": 0.003,
+        "slip_threshold": 0.028,
+        "dropout_noise_factor": 5,
+        "use_height": true
+      }
+    },
+    "sensors": {
+      "name": "synthetic",
+      "settings": {
+        "imu": {
+          "acceleration_noise": 0.025,
+          "gyro_noise": 0.0008,
+          "gyro_bias": [
+            0,
+            0.01,
+            0
+          ],
+          "acceleration_bias": [
+            0,
+            0,
+            0.025
+          ]
+        },
+        "encoders": {
+          "velocity_noise": 0.008,
+          "position_noise": 0,
+          "position_bias": 0,
+          "velocity_bias": 0
+        },
+        "contact_force_threshold": 2.0
+      }
+    },
+    "duration": 0.16,
+    "schedule": [
+      {
+        "time": 0.04,
+        "field": "sensors.injected_wheel_rate",
+        "value": 3.0
+      },
+      {
+        "time": 0.08,
+        "field": "sensors.injected_wheel_rate",
+        "value": 0
+      },
+      {
+        "time": 0.1,
+        "field": "sensors.imu_dropout",
+        "value": true
+      },
+      {
+        "time": 0.12,
+        "field": "sensors.imu_dropout",
+        "value": false
+      },
+      {
+        "time": 0.12,
+        "field": "sensors.encoder_dropout",
+        "value": true
+      },
+      {
+        "time": 0.14,
+        "field": "sensors.encoder_dropout",
+        "value": false
+      }
+    ],
+    "initial_command": [
+      -2.186997828944199,
+      -2.186997828944211,
+      0.0,
+      0.0
+    ]
+  },
+  "metrics": [
+    "velocity_rmse",
+    "orientation_rmse",
+    "mean_nees",
+    "slip_rejections",
+    "dropout_ticks",
+    "peak_slip",
+    "peak_nees",
+    "nees_at_time",
+    "drive_onset_rejection_delay",
+    "drive_slip_updates"
+  ],
+  "ensemble_means": {
+    "ensemble_nees": "nees_at_time"
+  },
+  "acceptance": {
+    "velocity_rmse": {
+      "max": 0.03
+    },
+    "slip_rejections": {
+      "min": 4
+    },
+    "dropout_ticks": {
+      "min": 4
+    }
+  },
+  "seeds": [
+    63,
+    64,
+    24
+  ],
+  "variants": [
+    {
+      "name": "complementary",
+      "overrides": {
+        "estimator": {
+          "name": "complementary",
+          "settings": {
+            "initial_orientation": [
+              0,
+              0.05596709157140772,
+              0
+            ],
+            "tilt_time_constant": 0.2,
+            "acceleration_gate": 0.15,
+            "slip_threshold": 0.028,
+            "velocity_correction": 0.65,
+            "use_height": true
+          }
+        }
+      }
+    },
+    {
+      "name": "physical_slip",
+      "overrides": {
+        "estimator.sample_initial_error": true,
+        "estimator.settings.initial_gyro_bias": [0, 0.01, 0],
+        "estimator.settings.initial_acceleration_bias": [0, 0, 0.025],
+        "estimator.settings.initial_std": [
+          0.02, 0.02, 0.02,
+          0.003, 0.003, 0.003,
+          0.02, 0.02, 0.02,
+          0.08, 0.08, 0.08
+        ],
+        "estimator.settings.gyro_bias_walk": 0,
+        "estimator.settings.acceleration_bias_walk": 0,
+        "contact": {
+          "name": "compliant",
+          "stiffness": 22000,
+          "damping": 55,
+          "slip_scale": 0.035
+        },
+        "friction": [
+          0.08,
+          0.08
+        ],
+        "initial_state": {
+          "name": "stance",
+          "hip_angle": 1.6580627893946132,
+          "preload": true
+        },
+        "integrator.substeps": 5,
+        "schedule": [
+          {
+            "time": 0.025,
+            "field": "controller.torque",
+            "value": [
+              -2.186997828944199,
+              -2.186997828944211,
+              -0.35,
+              -0.35
+            ]
+          },
+          {
+            "time": 0.08,
+            "field": "controller.torque",
+            "value": [
+              -2.186997828944199,
+              -2.186997828944211,
+              0.0,
+              0.0
+            ]
+          },
+          {
+            "time": 0.1,
+            "field": "sensors.imu_dropout",
+            "value": true
+          },
+          {
+            "time": 0.12,
+            "field": "sensors.imu_dropout",
+            "value": false
+          },
+          {
+            "time": 0.12,
+            "field": "sensors.encoder_dropout",
+            "value": true
+          },
+          {
+            "time": 0.14,
+            "field": "sensors.encoder_dropout",
+            "value": false
+          }
+        ]
+      },
+      "acceptance": {
+        "ensemble_nees": {
+          "min": 7.111960520266352,
+          "max": 18.14576454393774
+        },
+        "drive_onset_rejection_delay": {
+          "max": 0.01
+        },
+        "drive_slip_updates": {
+          "max": 0
+        }
+      }
+    }
+  ],
+  "metric_settings": {
+    "drive_slip_threshold": 0.009,
+    "nees_sample_time": 0.15
+  }
+}

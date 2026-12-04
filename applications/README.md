@@ -4,12 +4,11 @@
 
 | Directory | Scope |
 | --- | --- |
-| `operator-dashboard/` | [Local simulation dashboard](operator-dashboard/README.md) |
+| [`workbench/`](workbench/README.md) | Qt workbench for scenario editing, simulation runs, comparison, verification reports with reopenable bundles, and model inspection |
 | `gateway/` | Reserved for gateway and external integration |
 | `mobile/` | Reserved for a mobile application |
 
-The application includes the browser dashboard and a local Qt workbench for
-NB1–NB6. The workbench runs the Python core and publishes synchronized
-geometry and force replay to RViz.
+The [application guide](../docs/applications/README.md) maps each workspace to the
+[core verification protocol](../docs/research/verification-protocol.md).
 
-[Application documentation](../docs/applications/README.md) · [Repository layout](../docs/architecture/repository-layout.md).
+[Repository layout](../docs/architecture/repository-layout.md).

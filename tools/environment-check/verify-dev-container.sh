@@ -64,7 +64,7 @@ set +u
 source "/opt/ros/${ROS_DISTRO}/setup.bash"
 set -u
 
-for command_name in python git colcon ros2 rosdep vcs jupyter; do
+for command_name in python git colcon ros2 rosdep vcs; do
   if ! command -v "${command_name}" >/dev/null 2>&1; then
     echo "required command is missing: ${command_name}" >&2
     exit 1
@@ -83,7 +83,6 @@ if Path(sys.prefix).resolve() != expected_prefix:
     raise SystemExit(f"unexpected Python prefix: {sys.prefix}")
 
 import duk_core
-import matplotlib
 import numpy
 import rclpy
 import scipy
@@ -102,7 +101,6 @@ print(f"rclpy={Path(rclpy.__file__).resolve()}")
 print(f"numpy={numpy.__version__}")
 print(f"scipy={scipy.__version__}")
 print(f"sympy={sympy.__version__}")
-print(f"matplotlib={matplotlib.__version__}")
 PY
 
 if [[ "${mode}" == "--full" ]]; then
@@ -120,11 +118,32 @@ if [[ "${mode}" == "--full" ]]; then
 
   (
     cd "${repo_root}"
-    python robot/software/core/examples/duk_leg_kinematics.py \
-      --angle-deg 75 \
-      >/dev/null
+    export OPENBLAS_NUM_THREADS=1
+    export QT_QPA_PLATFORM=offscreen
 
-    python -m pytest -q -p no:cacheprovider robot/software/core/tests
+    python - <<'PY'
+import osqp
+import pinocchio
+import OpenGL
+import pyqtgraph
+import pyqtgraph.opengl  # noqa: F401  3D skeleton tab
+from PySide6.QtWidgets import QApplication
+
+app = QApplication([])
+if app.platformName() != "offscreen":
+    raise SystemExit(f"unexpected Qt platform: {app.platformName()}")
+print(f"osqp={osqp.__version__}")
+print(f"pinocchio={pinocchio.__version__}")
+print(f"pyqtgraph={pyqtgraph.__version__}; PyOpenGL={OpenGL.__version__}; Qt platform={app.platformName()}")
+PY
+
+    python -m pytest -q -p no:cacheprovider \
+      robot/software/core/tests applications/workbench/tests
+
+    benchmark_output="$(mktemp -d)"
+    trap 'rm -rf -- "${benchmark_output}"' EXIT
+    python -m duk_core.experiments run \
+      research/benchmarks/balancing/whole_body_priority.json --out "${benchmark_output}"
   )
 fi
 

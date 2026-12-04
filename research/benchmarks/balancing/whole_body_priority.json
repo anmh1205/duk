@@ -1,0 +1,157 @@
+{
+  "schema_version": 1,
+  "status": "synthetic_research_only",
+  "research_question": "Can a conflicting lower-priority pitch command change the pitch acceleration attained at the first HQP level?",
+  "baseline": {
+    "schema_version": 1,
+    "model": "duk",
+    "formulation": "reduced",
+    "parameter_path": "../../experiments/duk-v3/synthetic.json",
+    "geometry_path": "../../../robot/config/physical/duk_leg_geometry.json",
+    "terrain": {
+      "name": "flat",
+      "z0": 0
+    },
+    "initial_state": {
+      "name": "stance",
+      "hip_angle": 1.6580627893946132,
+      "lean": 0.02,
+      "preload": true
+    },
+    "contact": {
+      "name": "compliant",
+      "stiffness": 22000.0,
+      "damping": 55.0,
+      "slip_scale": 0.035
+    },
+    "friction": [
+      0.65,
+      0.65
+    ],
+    "integrator": {
+      "name": "euler",
+      "substeps": 10
+    },
+    "control_period": 0.015,
+    "controller": {
+      "name": "whole_body",
+      "settings": {
+        "limits": {
+          "torque": [
+            6.0,
+            6.0,
+            1.5,
+            1.5
+          ],
+          "hip_position": [
+            1.361356816555577,
+            2.181661564992912
+          ],
+          "hip_speed": 7.0,
+          "lookahead": 0.08,
+          "friction": [
+            0.507,
+            0.507
+          ],
+          "minimum_normal": 2.0,
+          "facets": 4
+        },
+        "levels": [
+          [
+            {
+              "kind": "pitch",
+              "reference": 0.05596709157140772,
+              "kp": 120,
+              "kd": 22,
+              "weight": 8
+            }
+          ],
+          [
+            {
+              "kind": "pitch",
+              "reference": 0.10596709157140773,
+              "kp": 120,
+              "kd": 22,
+              "weight": 8
+            },
+            {
+              "kind": "height",
+              "reference": 0.28541039579700095,
+              "kp": 170.0,
+              "kd": 22.0,
+              "weight": 1
+            },
+            {
+              "kind": "roll",
+              "reference": 0.0,
+              "kp": 35.0,
+              "kd": 9.0,
+              "weight": 2
+            },
+            {
+              "kind": "yaw_rate",
+              "reference": 0.0,
+              "kd": 9.0,
+              "weight": 1
+            },
+            {
+              "kind": "forward_velocity",
+              "reference": 0.0,
+              "kd": 2.5,
+              "weight": 1
+            },
+            {
+              "kind": "hip_posture",
+              "reference": [
+                1.6580627893946132,
+                1.6580627893946132
+              ],
+              "kp": 38.0,
+              "kd": 4.0,
+              "weight": 2
+            },
+            {
+              "kind": "hip_symmetry",
+              "reference": 0.0,
+              "kp": 35.0,
+              "kd": 9.0,
+              "weight": 1
+            },
+            {
+              "kind": "regularization",
+              "reference": 0.0,
+              "weight": 0.0001
+            }
+          ]
+        ],
+        "solver": {
+          "tolerance": 1e-05
+        },
+        "hierarchical": true
+      }
+    },
+    "estimator": {
+      "name": "none"
+    },
+    "sensors": {
+      "name": "truth"
+    },
+    "duration": 0.06,
+    "stop_conditions": []
+  },
+  "metrics": [
+    "priority_violation",
+    "qp_failures"
+  ],
+  "acceptance": {
+    "priority_violation": {
+      "max": 1e-05
+    },
+    "qp_failures": {
+      "max": 0
+    }
+  },
+  "seeds": [
+    0
+  ]
+}

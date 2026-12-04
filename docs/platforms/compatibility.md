@@ -12,7 +12,7 @@ This page records **verified development-environment combinations**, not broad p
 | arm64 | Humble | Ubuntu 24.04 ARM | CI verified |
 | amd64 | Jazzy | Ubuntu 26.04 | CI verified |
 
-The four ROS/architecture matrix jobs build the Compose image natively on the corresponding GitHub-hosted CPU architecture, start it, wait for health, verify the non-root user and Python/ROS environment, run `colcon build`, execute the DUK core model example and run the core unit tests.
+The four ROS/architecture matrix jobs build the Compose image on native GitHub-hosted runners, start it, wait for health and run the full verifier. The verifier checks the non-root user and Python/ROS environment, builds the ROS workspace, starts Qt offscreen, and runs the core and workbench tests and the whole-body priority baseline. [Environment verification](../development/environment.md#environment-verification).
 
 The Ubuntu 26.04 job additionally verifies that the same Jazzy Compose development environment can be built and exercised from an Ubuntu 26.04 amd64 host. This validates the container boundary against that host release; it does not mean the ROS distribution itself is installed natively on Ubuntu 26.04.
 
@@ -56,29 +56,12 @@ Observed endpoints:
 
 The robot is static and has no assigned mass/inertia, controller or sensors.
 This does not validate balance, closed-loop linkage dynamics, contact behavior
-or a moving robot's performance. The base development container and its running
-notebook session were left separate.
+or a moving robot's performance.
 
-### Local moving RViz bench (2026-11-06)
-
-The [ground-contact kinematic bench](../development/kinematic-bench.md) was
-exercised on the same Ubuntu 24.04 VMware guest with explicit software rendering.
-Independent leg controls, auto/pause/speed, three body-frame plots and actual TF
-closure at C were checked. One common body heave/roll transform places both
-finite-width tires on z=0, including when leg angles differ. The integration
-check verifies the lowest tire points using actual timestamped TF, rather than
-only reading the reported gap.
-
-The local test set passed 59 core/ROS tests and four configuration tests,
-including a headless Qt widget test. Both notebooks were executed with grounded
-world views. RViz showed about 19 FPS in one live GUI observation; this is not a
-sustained performance benchmark. The ROS integration script passed both without
-windows and with the real panel/RViz running. The static Gazebo integration check
-also passed after the shared placement change.
-
-No mass/inertia, motor calibration, controller or contact law was added by this
-bench. Its spanning-tree URDF is a visualization representation, not a closed-loop
-dynamics model. These observations do not extend GPU or physical-platform support.
+A headless Jazzy run on 2026-11-19 reported 27 visual parts, static world-to-base
+TF and an advancing Gazebo clock. The maximum error between the Gazebo scene
+and the canonical geometry was `1e-12 m` against a `1e-6 m` tolerance.
+[Gazebo geometry verifier](../../tools/environment-check/verify-simulation-preview.py).
 
 ## Not yet established
 

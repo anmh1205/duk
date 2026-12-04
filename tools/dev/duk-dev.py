@@ -212,7 +212,7 @@ def main():
     parser.add_argument(
         "--angle-deg",
         type=float,
-        help="demo: canonical linkage q, in degrees (default 75)",
+        help="demo/kinematics: canonical linkage q, in degrees (default 75)",
     )
     args = parser.parse_args()
     if args.no_build and args.command != "up":
@@ -221,8 +221,8 @@ def main():
         parser.error("--preset/--gpu/--gui belong to configure")
     if args.command not in ("demo", "kinematics") and args.headless:
         parser.error("--headless belongs to demo or kinematics")
-    if args.command != "demo" and args.angle_deg is not None:
-        parser.error("--angle-deg belongs to demo")
+    if args.command not in ("demo", "kinematics") and args.angle_deg is not None:
+        parser.error("--angle-deg belongs to demo or kinematics")
     if args.angle_deg is not None and not math.isfinite(args.angle_deg):
         parser.error("--angle-deg must be finite")
     if args.command == "configure":
@@ -278,12 +278,12 @@ def main():
             )
         elif args.command in ("demo", "kinematics"):
             headless = args.headless or settings()["gui"] == "none"
-            is_kinematic = args.command == "kinematics"
+            angle = 75.0 if args.angle_deg is None else args.angle_deg
+            gui = "false" if headless else "true"
             target = (
-                f"duk_description kinematics.launch.py gui:={'false' if headless else 'true'}"
-                if is_kinematic
-                else f"duk_gazebo preview.launch.py q_deg:={75.0 if args.angle_deg is None else args.angle_deg} "
-                f"gui:={'false' if headless else 'true'} rviz:={'false' if headless else 'true'}"
+                f"duk_description kinematics.launch.py q_deg:={angle} gui:={gui}"
+                if args.command == "kinematics"
+                else f"duk_gazebo preview.launch.py q_deg:={angle} gui:={gui} rviz:={gui}"
             )
             launch = (
                 "echo $$ > /tmp/duk-preview-launch.pid && exec ros2 launch " + target

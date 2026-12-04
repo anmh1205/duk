@@ -7,13 +7,6 @@
   "remoteUser": "duk",
   "updateRemoteUserUID": true,
   "postCreateCommand": "bash tools/environment-check/verify-dev-container.sh --quick",
-  "forwardPorts": [8888],
-  "portsAttributes": {
-    "8888": {
-      "label": "JupyterLab",
-      "onAutoForward": "notify"
-    }
-  },
   "customizations": {
     "vscode": {
       "settings": {
@@ -23,7 +16,6 @@
       "extensions": [
         "ms-python.python",
         "ms-python.vscode-pylance",
-        "ms-toolsai.jupyter",
         "ms-vscode.cpptools"
       ]
     }

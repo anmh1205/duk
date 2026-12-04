@@ -42,31 +42,27 @@ duk/
 │   │   │   ├── README.md
 │   │   │   ├── pyproject.toml          # Python package configuration
 │   │   │   ├── src/duk_core/
-│   │   │   │   ├── modeling/           # Mathematical models
-│   │   │   │   ├── control/            # Control algorithms
-│   │   │   │   ├── estimation/         # Sensor algorithms and replay
-│   │   │   │   ├── simulation/         # Numerical experiment orchestration
-│   │   │   │   └── visualization/      # Reusable plotting and animation
-│   │   │   ├── notebooks/
-│   │   │   │   ├── kinematics/         # Interactive kinematics
-│   │   │   │   ├── dynamics/           # Interactive dynamics
-│   │   │   │   ├── control/            # Interactive control exploration
-│   │   │   │   └── motion/             # Interactive motion studies
-│   │   │   ├── examples/               # Executable API examples
+│   │   │   │   ├── spatial/            # Spatial algebra and inertia
+│   │   │   │   ├── multibody/          # Robot-independent tree algorithms
+│   │   │   │   ├── robot/              # DUK geometry, parameters and tree
+│   │   │   │   ├── constraints/        # Four-bar closure and reduction
+│   │   │   │   ├── contact/            # Wheel support geometry
+│   │   │   │   └── control/            # Generic LQR numerics
 │   │   │   └── tests/                  # Core package tests
+│   │   │       └── oracles/            # Independent symbolic planar model
 │   │   ├── ros2_ws/
 │   │   │   └── src/                    # ROS 2 package locations
-│   │   │       ├── duk_description/    # Robot description
-│   │   │       ├── duk_interfaces/     # Custom ROS interfaces
-│   │   │       ├── duk_control/        # ROS control integration
-│   │   │       ├── duk_estimation/     # State estimation
-│   │   │       ├── duk_hardware/       # Hardware interface
-│   │   │       ├── duk_gazebo/         # Gazebo integration
-│   │   │       └── duk_bringup/        # ROS bringup
+│   │   │       ├── duk_description/    # Static robot descriptions and RViz
+│   │   │       ├── duk_interfaces/     # Reserved ROS interfaces
+│   │   │       ├── duk_control/        # Reserved ROS control integration
+│   │   │       ├── duk_estimation/     # Reserved state estimation
+│   │   │       ├── duk_hardware/       # Reserved hardware interface
+│   │   │       ├── duk_gazebo/         # Static Gazebo preview
+│   │   │       └── duk_bringup/        # Reserved ROS bringup
 │   │   └── firmware/                   # Embedded software
 │   ├── simulation/
 │   │   ├── worlds/                     # Simulation environments
-│   │   └── scenarios/                  # Simulation scenarios
+│   │   └── scenarios/                  # Reserved for the experiment schema
 │   └── config/
 │       ├── physical/                   # Physical robot parameters
 │       ├── controllers/                # Controller configuration
@@ -83,7 +79,9 @@ duk/
 │
 ├── applications/
 │   ├── README.md
-│   ├── operator-dashboard/             # Operator interface
+│   ├── workbench/                      # Qt experiment and verification interface
+│   │   ├── src/duk_workbench/           # Workbench package
+│   │   └── tests/                      # Offscreen Qt tests
 │   ├── gateway/                        # External connectivity
 │   └── mobile/                         # Mobile application
 │
@@ -103,6 +101,7 @@ duk/
 ├── tools/                              # Maintained engineering utilities
 │   ├── model-generation/
 │   ├── validation/
+│   ├── dev/                            # Local simulation environment CLI
 │   └── environment-check/
 ├── tests/                              # Cross-component verification
 │   ├── integration/
@@ -149,7 +148,7 @@ docs/
 │   └── diagnostics.md                  # Reserved: diagnostics
 ├── theory/
 │   ├── README.md                       # Theory navigation
-│   ├── modeling.md                     # Reserved: mathematical modeling
+│   ├── modeling.md                     # Four-bar geometry and derivatives
 │   └── control.md                      # Reserved: control theory
 ├── simulation/
 │   ├── README.md                       # Simulation navigation
@@ -167,10 +166,11 @@ docs/
 │   └── architecture.md                 # Reserved: application architecture
 ├── development/
 │   ├── README.md                       # Development navigation
-│   ├── getting-started.md              # Reserved: onboarding
-│   ├── environment.md                  # Reserved: environment instructions
+│   ├── getting-started.md              # Contributor setup
+│   ├── environment.md                  # Development environments
 │   ├── engineering-rules.md            # Enforced Python conventions and verification
-│   ├── testing.md                      # Reserved: testing procedures
+│   ├── simulation-preview.md           # Static Gazebo and RViz previews
+│   ├── testing.md                      # Python and container checks
 │   ├── documentation.md                # Reserved: documentation policy
 │   └── troubleshooting.md              # Reserved: troubleshooting
 ├── operations/
@@ -181,9 +181,10 @@ docs/
 │   └── release.md                      # Reserved: delivery and release
 ├── platforms/
 │   ├── README.md                       # Platform navigation
-│   └── compatibility.md                # Reserved: compatibility verification
+│   └── compatibility.md                # Verified development environments
 └── decisions/
-    └── README.md                       # Decision-record navigation
+    ├── README.md                       # Decision-record navigation
+    └── 0001-floating-base-core-rewrite.md
 ```
 
 ## Ownership boundaries
@@ -191,11 +192,11 @@ docs/
 The following boundaries describe **where work belongs**, not how undecided subsystems must be implemented.
 
 - **Hardware design:** editable mechanical CAD belongs in `robot/hardware/mechanical/cad/`; drawings and manufacturing exports are separated. PCB projects belong in `robot/hardware/electronics/boards/`, while system-level power and wiring reside alongside them in `electronics/system/`.
-- **Robotics core:** reusable mathematical and control code belongs in `robot/software/core/src/duk_core/`. Notebooks are for interactive investigation; shared visualization helpers reside with core. This avoids a duplicate `analysis/` or `workbench/` subsystem.
-- **ROS integration:** middleware-specific source belongs in `robot/software/ros2_ws/`. Its package folders reserve the named integration areas, but do not constitute functioning ROS packages on their own.
+- **Robotics core** Reusable mathematical and control code belongs in `robot/software/core/src/duk_core/`.
+- **ROS integration** Middleware-specific source belongs in `robot/software/ros2_ws/`. The implemented packages are `duk_description` and `duk_gazebo`.
 - **Simulation:** general worlds and scenarios belong in `robot/simulation/`, whereas ROS-to-Gazebo integration belongs in `duk_gazebo/`.
-- **Research:** reproducible scientific studies and benchmarks belong in `research/`, distinct from exploratory core notebooks and package unit tests.
-- **Applications:** the dashboard, gateway and mobile application own external interaction, not numerical modeling or the ROS package layout.
+- **Research** Reproducible scientific studies, benchmarks and parameter fixtures belong in `research/`.
+- **Applications** The Qt experiment and verification interface belongs in `applications/workbench/`. Reusable simulation and verification numerics belong in the robotics core. The gateway and mobile directories reserve space for external interaction.
 - **Development infrastructure:** `.github/` owns GitHub workflows, `tools/` owns maintained reusable engineering utilities, and `scripts/` is for ad hoc developer scripts.
 - **Verification and data:** component tests live near their implementations; cross-component tests live in root `tests/`. Recordings, computed results and generated outputs have dedicated locations under `data/`.
 

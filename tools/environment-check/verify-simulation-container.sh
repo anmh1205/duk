@@ -17,7 +17,6 @@ if [[ "${ready}" != true ]]; then
   exit 1
 fi
 bash "${repo_root}/tools/environment-check/verify-dev-container.sh" --quick
-python -c 'from mpl_toolkits.mplot3d import Axes3D; print("Matplotlib 3D import: OK")'
 set +u
 source "/opt/ros/${ROS_DISTRO}/setup.bash"
 set -u

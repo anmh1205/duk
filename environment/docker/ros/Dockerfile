@@ -11,7 +11,7 @@ ARG DEV_GID=1000
 ENV ROS_DISTRO=${ROS_DISTRO} \
     VIRTUAL_ENV=/opt/duk-venv \
     PATH=/opt/duk-venv/bin:${PATH} \
-    PYTHONPATH=/workspace/robot/software/core/src \
+    PYTHONPATH=/workspace/robot/software/core/src:/workspace/applications/workbench/src \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     COLCON_DEFAULTS_FILE=/etc/duk-colcon-defaults.yaml
@@ -23,6 +23,11 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 # that are not guaranteed by that image.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
+        libdbus-1-3 \
+        libegl1 \
+        libfontconfig1 \
+        libgl1 \
+        libxkbcommon0 \
         python3-venv \
         sudo \
     && rm -rf /var/lib/apt/lists/*
@@ -59,22 +64,22 @@ RUN --mount=type=cache,target=/root/.cache/pip \
         "wheel>=0.45,<1" \
         "packaging>=24,<26"
 
-# Install the core's declared test/research dependency set into the image.
+# Install the core and workbench with the research and verification tools.
 # At runtime the bind-mounted workspace source takes precedence via PYTHONPATH,
 # so ordinary source edits require no editable-install bootstrap.
 COPY robot/software/core/pyproject.toml /tmp/duk-core/pyproject.toml
 COPY robot/software/core/README.md /tmp/duk-core/README.md
+COPY applications/workbench/pyproject.toml /tmp/duk-workbench/pyproject.toml
+COPY applications/workbench/README.md /tmp/duk-workbench/README.md
 
-# Resolve the declared extras without copying the live source into the image.
-# A minimal package scaffold satisfies setuptools package discovery; the real
-# package always comes from the bind-mounted workspace through PYTHONPATH.
-RUN mkdir -p /tmp/duk-core/src/duk_core \
-    && printf '%s\n' '"""Build-time dependency scaffold; runtime source is bind-mounted."""' \
-       > /tmp/duk-core/src/duk_core/__init__.py
+# Minimal packages let pip resolve both projects without copying runtime source.
+RUN mkdir -p /tmp/duk-core/src/duk_core /tmp/duk-workbench/src/duk_workbench \
+    && touch /tmp/duk-core/src/duk_core/__init__.py \
+             /tmp/duk-workbench/src/duk_workbench/__init__.py
 
 RUN --mount=type=cache,target=/root/.cache/pip \
-    python -m pip install "/tmp/duk-core[test,research]" \
-    && rm -rf /tmp/duk-core
+    python -m pip install "/tmp/duk-core[test,research,verification]" "/tmp/duk-workbench" \
+    && rm -rf /tmp/duk-core /tmp/duk-workbench
 
 COPY environment/docker/ros/dev-start.sh /usr/local/bin/duk-dev-start
 COPY environment/docker/ros/colcon-defaults.yaml /etc/duk-colcon-defaults.yaml
@@ -103,15 +108,9 @@ RUN test "${ROS_DISTRO}" = jazzy \
         ros-jazzy-rviz2 \
         ros-jazzy-ros-gz \
         ros-jazzy-robot-state-publisher \
-        ros-jazzy-python-qt-binding \
         mesa-utils \
         xauth \
     && rm -rf /var/lib/apt/lists/*
-# Ubuntu's legacy namespace bootstrap otherwise forces mpl_toolkits to its old
-# system Matplotlib even when the modern DUK venv takes precedence on sys.path.
-# PEP 420 namespace discovery works for both the system and venv interpreters.
-RUN rm -f /usr/lib/python3/dist-packages/matplotlib-*-nspkg.pth \
-          /usr/lib/python3/dist-packages/mpl_toolkits/__init__.py
 USER duk
 
 FROM base AS development

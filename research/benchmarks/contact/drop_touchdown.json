@@ -1,0 +1,78 @@
+{
+  "schema_version": 1,
+  "status": "synthetic_research_only",
+  "research_question": "When does a 50 mm drop first touch down, and how much does the compliant tire penetrate?",
+  "baseline": {
+    "schema_version": 1,
+    "model": "duk",
+    "formulation": "reduced",
+    "parameter_path": "../../experiments/duk-v3/synthetic.json",
+    "geometry_path": "../../../robot/config/physical/duk_leg_geometry.json",
+    "terrain": {
+      "name": "flat",
+      "z0": 0
+    },
+    "initial_state": {
+      "name": "stance",
+      "hip_angle": 1.6580627893946132,
+      "height_offset": 0.05
+    },
+    "contact": {
+      "name": "compliant",
+      "stiffness": 22000.0,
+      "damping": 55.0,
+      "slip_scale": 0.035
+    },
+    "friction": [
+      0.65,
+      0.65
+    ],
+    "integrator": {
+      "name": "rk4",
+      "substeps": 4
+    },
+    "control_period": 0.01,
+    "controller": {
+      "name": "constant",
+      "settings": {
+        "torque": [
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    },
+    "estimator": {
+      "name": "none"
+    },
+    "sensors": {
+      "name": "none"
+    },
+    "duration": 0.16,
+    "stop_conditions": [
+      {
+        "name": "touchdown",
+        "wheel": 0,
+        "terminal": false
+      }
+    ]
+  },
+  "metrics": [
+    "touchdown_time",
+    "penetration",
+    "normal_max"
+  ],
+  "acceptance": {
+    "touchdown_time": {
+      "min": 0.1,
+      "max": 0.102
+    },
+    "penetration": {
+      "max": 0.007
+    }
+  },
+  "seeds": [
+    0
+  ]
+}

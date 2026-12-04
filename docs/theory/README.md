@@ -1,8 +1,5 @@
 # Mathematical theory
 
-- [Modeling](modeling.md) — established leg kinematics, inverse position,
-  acceleration and implemented parameterized candidate planar biped equations
+- [Modeling](modeling.md) — four-bar kinematics, derivatives and inverse position
+- [Floating-base dynamics](../software/core.md) — implemented equations and verification
 - [Control theory](control.md) — reserved; no controller design is established
-
-Symbolic dynamics are mathematical assumptions with unidentified physical
-parameters. They do not establish validated robot dynamics or hardware behavior.

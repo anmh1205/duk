@@ -1,39 +1,16 @@
-"""Independent quadratic minimizers and malformed controller problem data."""
+"""Independent checks of generic control numerics."""
 
-from dataclasses import replace
-
+import numpy as np
 import pytest
 
-np = pytest.importorskip("numpy")
-pytest.importorskip("scipy")
-
-from duk_core.control.height_balance import (
-    HeightSample,
-    height_mpc_command,
-    height_torque_interval,
-)
+from duk_core.control import lqr
 from duk_core.control.lqr import (
     bryson_weights,
     discrete_lqr,
     finite_horizon_lqr,
     linearize,
+    zoh,
 )
-
-
-def scalar_sample(**changes):
-    return replace(
-        HeightSample(
-            (0.0, 0.0, 0.0),
-            np.zeros(1),
-            0.0,
-            np.ones((1, 1)),
-            np.ones((1, 1)),
-            np.empty(0),
-            np.empty((0, 1)),
-            np.empty(0),
-        ),
-        **changes,
-    )
 
 
 def quadratic_minimizer(stages, q, r, terminal, initial):
@@ -77,70 +54,51 @@ def test_time_varying_multi_input_lqr_matches_the_full_quadratic_minimum():
     np.testing.assert_allclose(commands, expected, atol=1e-12, rtol=0)
 
 
-def test_unconstrained_mpc_accepts_empty_force_rows_and_matches_a_full_minimum():
-    stages = [
-        (np.array([[1.0, 0.2], [0.0, 0.95]]), np.array([[0.02], [0.2]])),
-        (np.array([[0.9, 0.1], [-0.1, 1.0]]), np.array([[0.1], [0.15]])),
-        (np.array([[1.1, 0.1], [0.0, 0.8]]), np.array([[0.03], [0.3]])),
-    ]
-    samples = [
-        HeightSample(
-            (0.0, 0.0, 0.0),
-            np.zeros(2),
-            0.0,
-            a,
-            b,
-            np.empty(0),
-            np.empty((0, 2)),
-            np.empty(0),
-        )
-        for a, b in stages
-    ]
-    q, r, terminal = np.diag([2.0, 0.5]), np.array([[0.3]]), np.diag([3.0, 1.0])
-    error = np.array([0.2, -0.1])
-    expected = quadratic_minimizer(stages, q, r, terminal, error)[0, 0]
-    actual = height_mpc_command(samples, error, q, r, terminal, 100.0)
-    assert actual == pytest.approx(expected, abs=1e-4)
-
-
-def test_one_step_mpc_obeys_motor_and_force_bounds_with_nonzero_feedforward():
-    sample = scalar_sample(
-        nominal_effort=0.1,
-        constraint_value=np.array([-0.3]),
-        constraint_state=np.zeros((1, 1)),
-        constraint_effort=np.array([-1.0]),
-    )
-    # Unconstrained correction is -2/(0.25+2). The force row requires du >= -0.3;
-    # the total motor bound requires -0.5 <= du <= 0.3, so the optimum is -0.3.
-    command = height_mpc_command(
-        [sample], np.ones(1), np.eye(1), np.array([[0.25]]), 2 * np.eye(1), 0.4
-    )
-    assert command == pytest.approx(-0.3, abs=1e-8)
-    assert abs(sample.nominal_effort + command) <= 0.4
-
-
-@pytest.mark.parametrize("constant", [-1.0, 1.0])
-def test_mpc_distinguishes_redundant_and_impossible_constant_constraints(constant):
-    sample = scalar_sample(
-        constraint_value=np.array([constant]),
-        constraint_state=np.zeros((1, 1)),
-        constraint_effort=np.zeros(1),
-    )
-    command = height_mpc_command(
-        [sample], np.ones(1), np.eye(1), np.eye(1), np.eye(1), 10.0
-    )
-    if constant > 0:
-        assert command is None
-    else:
-        assert command == pytest.approx(-0.5, abs=1e-8)
-
-
 def test_zero_state_cost_on_a_stable_plant_has_a_finite_zero_residual():
     with np.errstate(divide="raise", invalid="raise"):
         design = discrete_lqr([[-1.0]], [[1.0]], [[0.0]], [[1.0]], 0.1)
     assert design.riccati_residual == 0.0
     assert design.gain[0, 0] == 0.0
     assert design.spectral_radius == pytest.approx(np.exp(-0.1))
+
+
+def test_zero_order_hold_matches_a_double_integrator_with_two_inputs():
+    dt = 0.2
+    a, b = zoh([[0.0, 1.0], [0.0, 0.0]], np.eye(2), dt)
+    np.testing.assert_allclose(a, [[1.0, dt], [0.0, 1.0]])
+    np.testing.assert_allclose(b, [[dt, dt**2 / 2], [0.0, dt]])
+
+
+def test_discrete_lqr_stabilizes_plant_with_an_uncontrollable_stable_mode():
+    design = discrete_lqr(np.diag([1.0, -1.0]), [[1.0], [0.0]], np.eye(2), [[1.0]], 0.1)
+    closed_loop = design.a - design.b @ design.gain
+    assert design.spectral_radius == pytest.approx(
+        max(abs(np.linalg.eigvals(closed_loop)))
+    )
+    assert design.spectral_radius < 1
+    assert design.riccati_residual < 1e-12
+
+
+@pytest.mark.parametrize("rate", [0.0, 1.0])
+def test_discrete_lqr_rejects_uncontrollable_marginal_or_unstable_modes(rate):
+    with pytest.raises(ValueError, match="not stabilizable.*uncontrollable mode"):
+        discrete_lqr(np.diag([-1.0, rate]), [[1.0], [0.0]], np.eye(2), [[1.0]], 0.1)
+
+
+def test_discrete_lqr_checks_complex_unstable_modes():
+    a = [[-1.0, 0.0, 0.0], [0.0, 0.2, -1.0], [0.0, 1.0, 0.2]]
+    with pytest.raises(ValueError, match="not stabilizable"):
+        discrete_lqr(a, [[1.0], [0.0], [0.0]], np.eye(3), [[1.0]], 0.1)
+
+
+@pytest.mark.parametrize("rate", [0.0, 1.0])
+def test_discrete_lqr_rejects_a_non_stabilizing_riccati_solution(monkeypatch, rate):
+    # Force zero gain on a controllable plant to exercise the independent check.
+    monkeypatch.setattr(lqr, "solve_discrete_are", lambda *_: np.zeros((1, 1)))
+    with pytest.raises(
+        ValueError, match="closed-loop spectral radius must be less than 1"
+    ):
+        discrete_lqr([[rate]], [[1.0]], [[1.0]], [[1.0]], 0.1)
 
 
 @pytest.mark.parametrize(
@@ -155,14 +113,9 @@ def test_zero_state_cost_on_a_stable_plant_has_a_finite_zero_residual():
         (np.eye(2), np.eye(2), np.eye(2)),
     ],
 )
-def test_invalid_costs_are_rejected_by_both_finite_horizon_controllers(q, r, terminal):
+def test_invalid_costs_are_rejected_by_finite_horizon_lqr(q, r, terminal):
     with pytest.raises(ValueError):
         finite_horizon_lqr([(np.eye(2), np.ones((2, 1)))], q, r, terminal)
-    sample = scalar_sample(
-        a=np.eye(2), b=np.ones((2, 1)), constraint_state=np.empty((0, 2))
-    )
-    with pytest.raises(ValueError):
-        height_mpc_command([sample], np.zeros(2), q, r, terminal, 1.0)
 
 
 @pytest.mark.parametrize("scales", [[], [[1.0, 1.0]], [1e-250], [1e250]])
@@ -176,50 +129,6 @@ def test_bryson_scales_match_unit_normalized_costs():
     q, r = bryson_weights(scales, 0.5)
     np.testing.assert_allclose(np.diag(scales) @ q @ np.diag(scales), np.eye(2))
     assert r[0, 0] * 0.5**2 == pytest.approx(1.0)
-
-
-@pytest.mark.parametrize(
-    "base,slope,bound",
-    [
-        ([-1.0, 1.0], [0.0], 3.0),
-        ([[1.0]], [[1.0]], 3.0),
-        ([-1.0], [1.0], -1.0),
-        ([-1.0], [1.0], np.nan),
-    ],
-)
-def test_affine_torque_interval_cannot_omit_malformed_rows(base, slope, bound):
-    with pytest.raises(ValueError):
-        height_torque_interval(base, slope, bound)
-
-
-def test_affine_torque_interval_with_no_force_rows_keeps_the_motor_bound():
-    assert height_torque_interval([], [], 3.0) == (-3.0, 3.0)
-    assert height_torque_interval([1.0, 0.0], [1.0, -1.0], 3.0) is None
-
-
-@pytest.mark.parametrize(
-    "changes",
-    [
-        {"a": np.eye(2)},
-        {"constraint_value": np.zeros(1)},
-        {
-            "constraint_value": np.array([np.nan]),
-            "constraint_state": np.zeros((1, 1)),
-            "constraint_effort": np.zeros(1),
-        },
-        {"nominal_effort": np.inf},
-    ],
-)
-def test_mpc_rejects_malformed_stage_data(changes):
-    with pytest.raises(ValueError):
-        height_mpc_command(
-            [scalar_sample(**changes)], np.ones(1), np.eye(1), np.eye(1), np.eye(1), 1.0
-        )
-
-
-def test_mpc_requires_a_nonempty_horizon():
-    with pytest.raises(ValueError, match="nonempty horizon"):
-        height_mpc_command([], np.ones(1), np.eye(1), np.eye(1), np.eye(1), 1.0)
 
 
 def test_linearization_accepts_array_like_outputs_and_matches_an_affine_map():

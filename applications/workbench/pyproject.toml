@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=77,<80", "wheel>=0.45,<1"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "duk-workbench"
+version = "0.1.0"
+description = "Qt experiment and verification workbench for DUK"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+dependencies = [
+    "duk-core>=0.2,<0.3",
+    "PySide6>=6.6,<7",
+    "pyqtgraph>=0.13,<0.14",
+    # pyqtgraph.opengl needs PyOpenGL; without it the 3D skeleton tab is not created.
+    "PyOpenGL>=3.1,<4",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]

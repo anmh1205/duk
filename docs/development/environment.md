@@ -15,10 +15,12 @@ The development Dockerfile is `environment/docker/ros/Dockerfile`.
 
 The base image is the official ROS `${ROS_DISTRO}-ros-base` image. The official ROS image owns the ROS/Ubuntu pairing for the selected distro. DUK adds only project-specific development requirements.
 
-Python research/test dependencies are installed into `/opt/duk-venv` while the image is built. NumPy is intentionally constrained to `>=1.26,<2` while the environment supports ROS distributions whose apt-provided binary Python extensions may still target the NumPy 1.x ABI. The image build copies only the core package metadata/README and creates a minimal temporary package scaffold to resolve the declared extras. Live DUK source is deliberately not baked into the dependency layer. At runtime the bind-mounted workspace source takes precedence through:
+The image installs the core's `test`, `research` and `verification` extras and the workbench dependencies into `/opt/duk-venv`. These include pytest, OSQP, Pinocchio, SymPy, PySide6 and pyqtgraph. The image also installs the shared libraries required for offscreen Qt. NumPy is constrained to `>=1.26,<2` for ROS distributions whose apt-provided binary Python extensions may still target the NumPy 1.x ABI.
+
+The image build resolves dependencies from each project's package metadata and README using temporary package scaffolds. At runtime the bind-mounted workspace supplies both packages through the following setting.
 
 ```text
-PYTHONPATH=/workspace/robot/software/core/src
+PYTHONPATH=/workspace/robot/software/core/src:/workspace/applications/workbench/src
 ```
 
 This separates dependency-image rebuilds from ordinary source editing:
@@ -63,10 +65,10 @@ The core numerical package remains ROS-independent.
 - the selected ROS installation;
 - the DUK virtual environment;
 - required developer commands;
-- NumPy/SciPy/SymPy/Matplotlib availability;
+- NumPy, SciPy and SymPy availability;
 - that `duk_core` resolves from the mounted workspace rather than a stale image copy.
 
-Its full mode additionally runs the DUK linkage example and package tests.
+Full mode checks installed dependencies, builds the ROS workspace with `colcon build`, imports OSQP and Pinocchio, and starts a Qt application offscreen. It runs the core and workbench test suites and checks the whole-body priority baseline against its declared acceptance bounds. [Whole-body priority benchmark](../../research/benchmarks/balancing/whole_body_priority.json).
 
 The `Development environment` GitHub Actions workflow builds and exercises the Compose environment for the ROS distributions declared by that workflow.
 
