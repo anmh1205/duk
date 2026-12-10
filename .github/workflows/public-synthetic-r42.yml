@@ -332,6 +332,63 @@ jobs:
             ${{ steps.touchdown.outputs.outdir }}/public-touchdown.json
             ${{ steps.touchdown.outputs.outdir }}/public-touchdown-raw.json.gz
 
+      - name: Compare native wheel contact impulse with momentum plus gravity correction
+        id: impulse
+        if: ${{ !cancelled() && steps.touchdown.outcome == 'success' && steps.touchdown_report.outputs.verified == 'true' }}
+        env:
+          CONTROL_DIR: ${{ steps.touchdown.outputs.outdir }}
+        run: |
+          set -euo pipefail
+          key="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          outdir=".local/simulation/public-impulse-$key"
+          test ! -e "$outdir" && test ! -L "$outdir" || exit 1
+          printf 'outdir=%s\n' "$outdir" >> "$GITHUB_OUTPUT"
+          docker compose -f compose.yaml -f environment/compose/simulation.yaml \
+            -f .local/simulation/compose.json exec -T -e DUK_KEY="$key" -e DUK_SHA="$GITHUB_SHA" \
+            -e DUK_IMPULSE_OUT="$outdir" -e DUK_CONTROL="$CONTROL_DIR" dev bash -lc '
+              set -eo pipefail
+              source /opt/ros/jazzy/setup.bash
+              python -m pytest -q tools/environment-check/gazebo-impulse-observer/
+              python tools/environment-check/gazebo-impulse-observer/run_impulse.py \
+                --run "$DUK_IMPULSE_OUT" --control-dir "$DUK_CONTROL" \
+                --run-key "$DUK_KEY" --revision "$DUK_SHA"
+            '
+
+      - name: Replay native sidecar and independent touchdown control on the same checkout
+        id: impulse_report
+        if: ${{ !cancelled() && (steps.impulse.outcome == 'success' || steps.impulse.outcome == 'failure') }}
+        env:
+          OUTDIR: ${{ steps.impulse.outputs.outdir }}
+          OUTCOME: ${{ steps.impulse.outcome }}
+        run: |
+          set -euo pipefail
+          test -n "$OUTDIR" && test -f "$OUTDIR/public-impulse.json" || {
+            echo 'Impulse run failed before creating a fresh report.' >&2; exit 1;
+          }
+          expected=reject
+          if test "$OUTCOME" = success; then expected=pass; fi
+          {
+            printf '### Native isolated-wheel vertical impulse (discrete phase, not continuous force or R42)\n\n'
+            printf 'Exact checkout: `%s`\n\n~~~json\n' "$GITHUB_SHA"
+            python3 tools/environment-check/gazebo-impulse-observer/run_impulse.py \
+              --verify "$OUTDIR" --run-key "${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+              --revision "$GITHUB_SHA" --expected "$expected"
+            printf '~~~\n'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "verified=true" >> "$GITHUB_OUTPUT"
+
+      - name: Retain replay-verified native impulse evidence, including rejected measurements
+        if: ${{ !cancelled() && steps.impulse_report.outputs.verified == 'true' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: public-native-impulse-evidence
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            ${{ steps.impulse.outputs.outdir }}/public-impulse.json
+            ${{ steps.impulse.outputs.outdir }}/public-impulse-raw.json.gz
+
       - name: Capture real Gazebo RGB pixels from a public synthetic scene
         id: camera
         if: ${{ !cancelled() && steps.synthetic.outcome == 'success' }}
