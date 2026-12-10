@@ -1,0 +1,106 @@
+name: Public synthetic R42 static smoke
+
+# Isolated validation branch only. No production deployments or private CAD.
+on:
+  push:
+    branches: ["ci/duk-r42-public-smoke"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: public-synthetic-r42-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  harmonic:
+    name: Canonical preview and synthetic static smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      ROS_DISTRO: jazzy
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Confirm public inputs and record exact revision
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test ! -e data/cad
+          echo "DUK public synthetic smoke: $GITHUB_SHA"
+          echo "DEV_UID=$(id -u)" >> "$GITHUB_ENV"
+          echo "DEV_GID=$(id -g)" >> "$GITHUB_ENV"
+
+      - name: Start the Jazzy simulation image
+        run: |
+          set -euo pipefail
+          python3 tools/dev/duk-dev.py configure --preset headless
+          python3 tools/dev/duk-dev.py up
+
+      - name: Verify the canonical Gazebo preview as a same-host control
+        id: canonical
+        run: |
+          set -euo pipefail
+          python3 tools/dev/duk-dev.py demo --headless > /tmp/duk-preview.log 2>&1 &
+          launch_pid=$!
+          cleanup() {
+            rc=$?
+            trap - EXIT
+            timeout 20s python3 tools/dev/duk-dev.py stop || rc=1
+            for _ in {1..20}; do
+              if ! kill -0 "$launch_pid" 2>/dev/null; then
+                wait "$launch_pid" || true
+                exit "$rc"
+              fi
+              sleep 1
+            done
+            echo "Canonical launcher did not stop; failing before the synthetic run." >&2
+            exit 1
+          }
+          trap cleanup EXIT
+          docker compose -f compose.yaml -f environment/compose/simulation.yaml \
+            -f .local/simulation/compose.json exec -T dev bash -lc '
+              set -eo pipefail
+              source /opt/ros/jazzy/setup.bash
+              # The canonical command first builds the ROS overlay. Do not
+              # spend the verifier’s 20-second observation window on that build.
+              timeout 150s bash -c "until gz service -l | grep -Fx /world/duk_preview/scene/info >/dev/null; do sleep 1; done"
+              python tools/environment-check/verify-simulation-preview.py
+            '
+
+      - name: Run the nine-box fixture against a real Gazebo scene and bridged clock
+        id: synthetic
+        run: |
+          set -euo pipefail
+          docker compose -f compose.yaml -f environment/compose/simulation.yaml \
+            -f .local/simulation/compose.json exec -T dev bash -lc '
+              set -eo pipefail
+              source /opt/ros/jazzy/setup.bash
+              source /opt/duk-ros/install/setup.bash
+              python -m pytest -q tools/validation/test_generate_r42_smoke_fixture.py tools/validation/test_r42_smoke_runner.py
+              python tools/environment-check/smoke-r42-synthetic.py --timeout 90 \
+                --out .local/simulation/r42-synthetic-only.json
+            '
+          {
+            printf '### ROS Jazzy + Gazebo Harmonic, public synthetic fixture only\n\n'
+            printf 'Exact checkout: `%s`\n\n' "$GITHUB_SHA"
+            printf 'Static source, mesh poses, reference TF and clocks; not private CAD or dynamic acceptance.\n\n~~~json\n'
+            cat .local/simulation/r42-synthetic-only.json
+            printf '~~~\n'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Mark failed or unrun observations; no synthetic acceptance
+        if: failure()
+        env:
+          CANONICAL_STATUS: ${{ steps.canonical.outcome }}
+          SYNTHETIC_STATUS: ${{ steps.synthetic.outcome }}
+        run: |
+          printf 'Checkout `%s`: canonical step **%s**; synthetic step **%s**. No synthetic pass reported by this job.\n' \
+            "$GITHUB_SHA" "$CANONICAL_STATUS" "$SYNTHETIC_STATUS" >> "$GITHUB_STEP_SUMMARY"
+          cat /tmp/duk-preview.log 2>/dev/null || true
+
+      - name: Stop the CI simulation environment
+        if: always()
+        run: python3 tools/dev/duk-dev.py down
