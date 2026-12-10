@@ -54,8 +54,8 @@ MIB = 1 << 20
 MAX_LOG, MAX_RECORD, MAX_WIRE = 12 * MIB, 96 * 1024, 65536
 MAX_RAW, MAX_GZ = 256 * MIB, 64 * MIB
 ERRORS = imp.ERRORS + (ImportError, IndexError, UnicodeError, ArithmeticError)
-SCHEMA = "duk.public.passive-angular.v1"
-RAW_SCHEMA = "duk.public.passive-angular.raw.v1"
+SCHEMA = "duk.public.passive-angular.v2"
+RAW_SCHEMA = "duk.public.passive-angular.raw.v2"
 SOURCES = (
     "run_passive.py",
     "PassiveAngularObserver.cc",
@@ -302,16 +302,75 @@ def fall_control(rows, case, ledger):
 
 
 def typed_routes(passive):
-    t = {POSE_TOPIC: "gz.msgs.Pose_V", CONTACT_TOPIC: "gz.msgs.Contacts"}
+    """Expected discovery roles, not the runtime observation."""
+    expected = {}
+    specs = [(POSE_TOPIC, "gz.msgs.Pose_V"), (CONTACT_TOPIC, "gz.msgs.Contacts")]
     if passive:
-        t.update(
-            {
-                STATE: "gz.msgs.StringMsg",
-                "/loop/detach": "gz.msgs.Empty",
-                "/loop/attach": "gz.msgs.Empty",
-            }
-        )
-    return {k: {"publishers": 1, "subscribers": 1, "type": v} for k, v in t.items()}
+        specs += [
+            (STATE, "gz.msgs.StringMsg"),
+            ("/loop/detach", "gz.msgs.Empty"),
+            ("/loop/attach", "gz.msgs.Empty"),
+        ]
+    for topic, pubtype in specs:
+        # gz-sim 8.15.0 DetachableJoint::Configure registers OnDetachRequest
+        # with Empty but attaches with a ProtoMsg callback. In gz-transport
+        # 13.6.0 SubscriptionHandler<ProtoMsg>::TypeName() returns precisely
+        # kGenericMessageType (TransportTypes.hh), not the sender's type.
+        sub = "google.protobuf.Message" if topic == "/loop/attach" else pubtype
+        expected[topic] = {
+            "publishers": 1,
+            "publisher_type": pubtype,
+            "subscribers": 1,
+            "subscriber_type": sub,
+        }
+        if topic in ("/loop/attach", "/loop/detach"):
+            expected[topic]["command_connected"] = True
+    return expected
+
+
+def observed_routes(node, passive, pubs):
+    """Read both sides separately; do not manufacture a receipt from the spec."""
+    result = {}
+    for topic in (POSE_TOPIC, CONTACT_TOPIC, STATE, "/loop/detach", "/loop/attach"):
+        p, s = node.topic_info(topic)
+        # Fixed control must have no loop endpoints, even an unpaired listener.
+        if not passive and topic not in (POSE_TOPIC, CONTACT_TOPIC) and not (p or s):
+            continue
+        result[topic] = {
+            "publishers": len(p),
+            "publisher_type": p[0].msg_type_name if len(p) == 1 else None,
+            "subscribers": len(s),
+            "subscriber_type": s[0].msg_type_name if len(s) == 1 else None,
+        }
+        key = topic.removeprefix("/loop/")
+        if key in pubs:
+            result[topic]["command_connected"] = pubs[key].has_connections()
+    return result
+
+
+def wait_routes(read_routes, expected, until):
+    # Report the graph that actually failed the predicate, not a fresh query
+    # after timeout (asynchronous discovery may have changed by then).
+    observed = None
+
+    def ready():
+        nonlocal observed
+        observed = read_routes()
+        return observed == expected
+
+    try:
+        until(ready, "typed pubs/subs at pause")
+    except TimeoutError as exc:
+        raise TimeoutError(
+            f"{exc}; discovery={fields(observed).decode()[:1200]}"
+        ) from None
+
+
+def require_routes(observed, goal, stage):
+    need(
+        observed == goal,
+        f"{stage}: unstable native endpoints; discovery={fields(observed).decode()[:1200]}",
+    )
 
 
 def batches(case):
@@ -584,25 +643,7 @@ def control(logpath, receipt, case):
     goal = typed_routes(passive)
 
     def routes():
-        result = {}
-        for topic, v in goal.items():
-            p, s = node.topic_info(topic)
-            if (
-                len(p) != 1
-                or len(s) != 1
-                or any(item.msg_type_name != v["type"] for item in (*p, *s))
-            ):
-                return None
-            result[topic] = {
-                "publishers": len(p),
-                "subscribers": len(s),
-                "type": v["type"],
-            }
-        if not passive and any(
-            any(node.topic_info(k)) for k in (STATE, "/loop/detach", "/loop/attach")
-        ):
-            return None
-        return result if all(p.has_connections() for p in pubs.values()) else None
+        return observed_routes(node, passive, pubs)
 
     def until(ok, why):
         while time.monotonic() < deadline:
@@ -613,13 +654,13 @@ def control(logpath, receipt, case):
             time.sleep(0.015)
         raise TimeoutError("timeout waiting for " + why)
 
-    until(lambda: routes() == goal, "typed pubs/subs at pause")
+    wait_routes(routes, goal, until)
     time.sleep(0.1)
+    before_routes = routes()
+    require_routes(before_routes, goal, "before advancing")
     need(
-        routes() == goal
-        and last[POSE_TOPIC] == 0
-        and MARK not in limited(logpath, MAX_LOG).decode(),
-        "premature motion or unstable routes",
+        last[POSE_TOPIC] == 0 and MARK not in limited(logpath, MAX_LOG).decode(),
+        "premature motion",
     )
     total = 0
     transitions = []
@@ -664,15 +705,14 @@ def control(logpath, receipt, case):
         if k == 2:
             frozen_states = list(states)
     time.sleep(0.35)
-    need(
-        not errors and states == frozen_states and routes() == goal,
-        "terminal state/route/packet error",
-    )
+    after_routes = routes()
+    require_routes(after_routes, goal, "after advancing")
+    need(not errors and states == frozen_states, "terminal state/packet error")
     receipt.write_bytes(
         fields(
             {
-                "before": goal,
-                "after": goal,
+                "before": before_routes,
+                "after": after_routes,
                 "batches": batches(case),
                 "transitions": transitions,
                 "poses_b64": stocks,

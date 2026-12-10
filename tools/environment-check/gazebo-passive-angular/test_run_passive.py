@@ -577,3 +577,117 @@ def test_evaluate_keeps_closure_rejection_even_with_other_gate_pass(monkeypatch)
         "pair_maxima": {"v_m_s": 0.09},
     }
     assert trial["momentum"]["accepted"] is True
+
+
+def discovery_fixture(passive=True):
+    # Recreate stock endpoint *roles*, not a measured graph: DetachableJoint
+    # accepts any protobuf only on the attach listener; the command is Empty.
+    graph = {
+        r.POSE_TOPIC: (["gz.msgs.Pose_V"], ["gz.msgs.Pose_V"]),
+        r.CONTACT_TOPIC: (["gz.msgs.Contacts"], ["gz.msgs.Contacts"]),
+        r.STATE: (["gz.msgs.StringMsg"], ["gz.msgs.StringMsg"])
+        if passive
+        else ([], []),
+        "/loop/detach": (["gz.msgs.Empty"], ["gz.msgs.Empty"]) if passive else ([], []),
+        "/loop/attach": (["gz.msgs.Empty"], ["google.protobuf.Message"])
+        if passive
+        else ([], []),
+    }
+    from types import SimpleNamespace as NS
+
+    def info(topic):
+        return tuple([NS(msg_type_name=t) for t in side] for side in graph[topic])
+
+    pubs = (
+        {key: NS(has_connections=lambda: True) for key in ("detach", "attach")}
+        if passive
+        else {}
+    )
+    return graph, NS(topic_info=info), pubs
+
+
+@pytest.mark.parametrize("passive", [True, False])
+def test_stock_discovery_roles_pass(passive):
+    _, node, pubs = discovery_fixture(passive)
+    assert r.observed_routes(node, passive, pubs) == r.typed_routes(passive)
+
+
+@pytest.mark.parametrize(
+    "topic,side,new",
+    [
+        ("/loop/attach", 0, ["google.protobuf.Message"]),
+        ("/loop/attach", 1, ["gz.msgs.Empty"]),  # old impossible stock contract
+        ("/loop/attach", 1, ["gz.msgs.StringMsg"]),
+        ("/loop/attach", 1, ["*"]),
+        ("/loop/attach", 1, []),
+        ("/loop/attach", 1, ["google.protobuf.Message"] * 2),
+        ("/loop/detach", 1, ["google.protobuf.Message"]),
+        (r.STATE, 1, ["google.protobuf.Message"]),
+        (r.POSE_TOPIC, 1, ["google.protobuf.Message"]),
+        (r.CONTACT_TOPIC, 1, ["google.protobuf.Message"]),
+    ],
+)
+def test_route_mutations_rejected_by_discovery_and_archive(topic, side, new):
+    graph, node, pubs = discovery_fixture()
+    graph[topic][side][:] = new
+    observed = r.observed_routes(node, True, pubs)
+    assert observed != r.typed_routes(True)
+    case = select("passive")
+    rows, ledger = setup_rows(case)
+    rec = receipt(case, rows, ledger)
+    rec["before"] = rec["after"] = observed
+    with pytest.raises(ValueError, match="receipt"):
+        r.verify_wire(rec, rows, case, ledger)
+
+
+def test_visible_but_disconnected_attach_publisher_and_stray_fixed_listener():
+    _, node, pubs = discovery_fixture()
+    pubs["attach"].has_connections = lambda: False
+    assert r.observed_routes(node, True, pubs) != r.typed_routes(True)
+    graph, node, pubs = discovery_fixture(False)
+    graph["/loop/attach"][1].append("google.protobuf.Message")
+    assert r.observed_routes(node, False, pubs) != r.typed_routes(False)
+
+
+def test_legacy_discovery_receipt_cannot_be_relabelled_as_v2():
+    case = select()
+    rows, ledger = setup_rows(case)
+    rec = receipt(case, rows, ledger)
+    old = {
+        topic: {"publishers": 1, "subscribers": 1, "type": t}
+        for topic, t in [
+            (r.POSE_TOPIC, "gz.msgs.Pose_V"),
+            (r.CONTACT_TOPIC, "gz.msgs.Contacts"),
+        ]
+    }
+    rec["before"] = rec["after"] = old
+    with pytest.raises(ValueError, match="receipt"):
+        r.verify_wire(rec, rows, case, ledger)
+
+
+def test_timeout_reports_last_rejected_endpoint_sample_without_requery():
+    target = {"attach": "google.protobuf.Message"}
+    snapshots = iter([{"attach": "wrong"}, target])
+
+    def timeout(check, name):
+        assert not check()
+        raise TimeoutError(name)
+
+    with pytest.raises(TimeoutError, match='"attach":"wrong"'):
+        r.wait_routes(lambda: next(snapshots), target, timeout)
+    assert next(snapshots) == target
+
+
+def test_route_stabilization_reports_which_snapshot_and_observed_type():
+    expected = r.typed_routes(True)
+    from copy import deepcopy
+
+    observed = deepcopy(expected)
+    observed["/loop/detach"]["subscriber_type"] = "gz.msgs.StringMsg"
+    for stage in ("before advancing", "after advancing"):
+        with pytest.raises(
+            ValueError, match=stage + ".*unstable native endpoints"
+        ) as exc:
+            r.require_routes(observed, expected, stage)
+        assert r.fields(observed).decode() in str(exc.value)
+        r.require_routes(expected, expected, stage)
