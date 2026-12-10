@@ -146,7 +146,9 @@ def assert_running(proc, label, log):
         raise RuntimeError(f"{label} exited {proc.returncode}: {tail}")
 
 
-def collect(tmp, env, samples, deadline):
+def collect(
+    tmp, env, samples, deadline, *, fixture=FIXTURE, window=None, raw_bytes=False
+):
     ready, raw = tmp / "ready.json", tmp / "poses.json"
     srv_log, obs_log = tmp / "server.log", tmp / "observer.log"
     capture_cmd = [
@@ -168,10 +170,22 @@ def collect(tmp, env, samples, deadline):
         str(ready),
         "--exact-links",
     ]
+    if window is not None:
+        first, last, period = window
+        capture_cmd.extend(
+            [
+                "--first-stamp-ns",
+                str(first),
+                "--last-stamp-ns",
+                str(last),
+                "--sample-period-ns",
+                str(period),
+            ]
+        )
     # No -r: server starts paused. First and final discovery checkpoints and
     # actual motion are also checked by the capture process after this handshake.
     with (
-        child(["gz", "sim", "-s", str(FIXTURE)], env, srv_log) as server,
+        child(["gz", "sim", "-s", str(fixture)], env, srv_log) as server,
         child(capture_cmd, env, obs_log) as observer,
     ):
         while not ready.exists():
@@ -214,7 +228,8 @@ def collect(tmp, env, samples, deadline):
         if observer.returncode:
             assert_running(observer, "pose observer", obs_log)
         assert_running(server, "server", srv_log)
-        return json.loads(raw.read_text())
+        data = raw.read_bytes()
+        return data if raw_bytes else json.loads(data)
 
 
 def aggregate(capture, partition, samples):

@@ -113,6 +113,39 @@ jobs:
             printf '~~~\n'
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
+      - name: Verify exact-grid 0° and +30° moving pose pair
+        id: yaw
+        if: ${{ !cancelled() && steps.moving.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          docker compose -f compose.yaml -f environment/compose/simulation.yaml \
+            -f .local/simulation/compose.json exec -T dev bash -lc '
+              set -eo pipefail
+              source /opt/ros/jazzy/setup.bash
+              python -m pytest -q tools/validation/test_smoke_public_yaw_pair.py
+              python tools/environment-check/smoke-public-yaw-pair.py \
+                --out .local/simulation/public-yaw-pair.json
+            '
+          {
+            printf '### Open-tree exact-grid yaw coordinate check (not dynamics acceptance)\n\n'
+            printf 'Exact checkout: `%s`\n\n~~~json\n' "$GITHUB_SHA"
+            cat .local/simulation/public-yaw-pair.json
+            printf '~~~\n'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Retain a numeric yaw failure report without changing its verdict
+        if: ${{ !cancelled() && steps.yaw.outcome == 'failure' }}
+        run: |
+          set -euo pipefail
+          if test -f .local/simulation/public-yaw-pair.json; then
+            {
+              printf '### Exact-grid yaw was not accepted\n\n'
+              printf 'Exact checkout: `%s`\n\n~~~json\n' "$GITHUB_SHA"
+              cat .local/simulation/public-yaw-pair.json
+              printf '~~~\n'
+            } | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Capture real Gazebo RGB pixels from a public synthetic scene
         id: camera
         if: ${{ !cancelled() && steps.synthetic.outcome == 'success' }}
@@ -152,9 +185,10 @@ jobs:
           SYNTHETIC_STATUS: ${{ steps.synthetic.outcome }}
           MOVING_STATUS: ${{ steps.moving.outcome }}
           CAMERA_STATUS: ${{ steps.camera.outcome }}
+          YAW_STATUS: ${{ steps.yaw.outcome }}
         run: |
-          printf 'Checkout `%s`: canonical **%s**; synthetic static **%s**; open-tree moving **%s**; camera **%s**. No private CAD or loop acceptance attempted.\n' \
-            "$GITHUB_SHA" "$CANONICAL_STATUS" "$SYNTHETIC_STATUS" "$MOVING_STATUS" "$CAMERA_STATUS" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Checkout `%s`: canonical **%s**; synthetic static **%s**; open-tree moving **%s**; exact-grid yaw **%s**; camera **%s**. No private CAD or loop acceptance attempted.\n' \
+            "$GITHUB_SHA" "$CANONICAL_STATUS" "$SYNTHETIC_STATUS" "$MOVING_STATUS" "$YAW_STATUS" "$CAMERA_STATUS" >> "$GITHUB_STEP_SUMMARY"
           cat /tmp/duk-preview.log 2>/dev/null || true
 
       - name: Stop the CI simulation environment
