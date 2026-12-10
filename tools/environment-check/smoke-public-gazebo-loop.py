@@ -330,6 +330,8 @@ def run(
     build=world_bytes,
     observer_script=__file__,
     schema="duk.public.gazebo-four-bar.v1",
+    plugin_directory=None,
+    inspect_native=None,
     scope="public anchored upstream four-bar; not DUK CAD, floating base, contact or controller validation",
 ):
     if not math.isfinite(timeout) or not 0 < timeout <= 300:
@@ -340,6 +342,12 @@ def run(
     with tempfile.TemporaryDirectory(prefix="duk-public-loop-") as d:
         tmp = Path(d)
         env = h.isolated_env(tmp)
+        if plugin_directory is not None:
+            env["GZ_SIM_SYSTEM_PLUGIN_PATH"] = os.pathsep.join(
+                filter(
+                    None, [str(plugin_directory), env.get("GZ_SIM_SYSTEM_PLUGIN_PATH")]
+                )
+            )
         version = h.versions(env, deadline)
         physics_pkg = "ros-jazzy-gz-physics-vendor"
         installed = h.output(
@@ -378,6 +386,9 @@ def run(
                 h.assert_running(observer, "loop observer", obslog)
             observed = json.loads(result.read_text())
             h.assert_running(server, "server", serverlog)
+        if inspect_native is not None:
+            # Server has stopped and flushed. Never mix records from different runs.
+            observed["native_momentum"] = inspect_native(tmp, version, observed)
     report = dict(
         schema=schema,
         world=WORLD,
