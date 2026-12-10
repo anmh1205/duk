@@ -276,6 +276,62 @@ jobs:
             exit 1
           fi
 
+      - name: Observe dynamic wheel touchdown and stock sensor delivery on public worlds
+        id: touchdown
+        if: ${{ !cancelled() && steps.native_collision.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          outdir=".local/simulation/public-touchdown-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          mkdir "$outdir"
+          printf 'outdir=%s\n' "$outdir" >> "$GITHUB_OUTPUT"
+          docker compose -f compose.yaml -f environment/compose/simulation.yaml \
+            -f .local/simulation/compose.json exec -T -e DUK_TOUCHDOWN_OUT="$outdir" dev bash -lc '
+              set -eo pipefail
+              source /opt/ros/jazzy/setup.bash
+              python -m pytest -q tools/environment-check/gazebo-touchdown-observer/
+              python tools/environment-check/gazebo-touchdown-observer/run_fixture.py \
+                --out "$DUK_TOUCHDOWN_OUT/public-touchdown.json" \
+                --raw-out "$DUK_TOUCHDOWN_OUT/public-touchdown-raw.json.gz"
+            '
+
+      - name: Report same-run public native touchdown verdict
+        id: touchdown_report
+        env:
+          OUTDIR: ${{ steps.touchdown.outputs.outdir }}
+          OUTCOME: ${{ steps.touchdown.outcome }}
+        if: ${{ !cancelled() && (steps.touchdown.outcome == 'success' || steps.touchdown.outcome == 'failure') }}
+        run: |
+          set -euo pipefail
+          if test -n "$OUTDIR" && test -f "$OUTDIR/public-touchdown.json"; then
+            expected=reject
+            if test "$OUTCOME" = success; then expected=pass; fi
+            python3 tools/environment-check/gazebo-touchdown-observer/run_fixture.py \
+              --verify-report "$OUTDIR/public-touchdown.json" \
+              --raw-out "$OUTDIR/public-touchdown-raw.json.gz" --expected-verdict "$expected"
+            echo "verified=true" >> "$GITHUB_OUTPUT"
+            {
+              printf '### Public native wheel touchdown (discrete contacts, not continuous impact time)\n\n'
+              printf 'Exact checkout: `%s`\n\n~~~json\n' "$GITHUB_SHA"
+              cat "$OUTDIR/public-touchdown.json"
+              printf '~~~\n'
+            } | tee -a "$GITHUB_STEP_SUMMARY"
+          elif test "$OUTCOME" = success; then
+            echo "Missing touchdown summary after reported success" >&2
+            exit 1
+          fi
+
+      - name: Retain public stamped touchdown observations
+        if: ${{ !cancelled() && steps.touchdown_report.outputs.verified == 'true' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: public-native-touchdown-evidence
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            ${{ steps.touchdown.outputs.outdir }}/public-touchdown.json
+            ${{ steps.touchdown.outputs.outdir }}/public-touchdown-raw.json.gz
+
       - name: Capture real Gazebo RGB pixels from a public synthetic scene
         id: camera
         if: ${{ !cancelled() && steps.synthetic.outcome == 'success' }}

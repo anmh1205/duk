@@ -1,0 +1,40 @@
+<?xml version="1.0"?>
+<sdf version="1.10">
+  <world name="touchdown">
+    <gravity>0 0 -9.81</gravity>
+    <physics name="registered" type="ignored">
+      <max_step_size>0.001</max_step_size><real_time_factor>0.15</real_time_factor>
+      <dart><collision_detector>ode</collision_detector><solver><solver_type>dantzig</solver_type></solver></dart>
+    </physics>
+    <plugin filename="gz-sim-physics-system" name="gz::sim::systems::Physics">
+      <engine><filename>gz-physics-dartsim-plugin</filename></engine>
+    </plugin>
+    <plugin filename="gz-sim-contact-system" name="gz::sim::systems::Contact"/>
+    <plugin filename="libduk_touchdown_observer.so" name="duk::TouchdownObserver"/>
+    <model name="ground">
+      <static>true</static><pose>0 0 -0.05 0 0 0</pose>
+      <link name="body"><collision name="floor"><geometry><box><size>2 2 0.1</size></box></geometry></collision></link>
+    </model>
+    <model name="wheel">
+      <pose>0 0 0.17 0 0 0</pose>
+      <link name="body">
+        <inertial><pose degrees="true">0 0 0 -80 0 0</pose><mass>1</mass>
+          <inertia><ixx>0.0036333333333333335</ixx><iyy>0.0036333333333333335</iyy><izz>0.0072</izz></inertia>
+        </inertial>
+        <collision name="tire"><pose degrees="true">0 0 0 -80 0 0</pose>
+          <geometry><cylinder><radius>0.12</radius><length>0.02</length></cylinder></geometry></collision>
+        <sensor name="tire_contacts" type="contact">
+          <always_on>true</always_on>
+          <contact><collision>tire</collision><topic>/duk_touchdown/contact</topic></contact>
+        </sensor>
+      </link>
+      <plugin filename="gz-sim-pose-publisher-system" name="gz::sim::systems::PosePublisher">
+        <topic>/model/wheel/pose</topic><publish_model_pose>true</publish_model_pose>
+        <publish_link_pose>false</publish_link_pose><publish_nested_model_pose>false</publish_nested_model_pose>
+        <publish_visual_pose>false</publish_visual_pose><publish_collision_pose>false</publish_collision_pose>
+        <publish_sensor_pose>false</publish_sensor_pose><use_pose_vector_msg>true</use_pose_vector_msg>
+        <static_publisher>false</static_publisher>
+      </plugin>
+    </model>
+  </world>
+</sdf>
