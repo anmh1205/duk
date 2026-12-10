@@ -15,6 +15,19 @@ def _channel(context, name):
     return channel.values if channel is not None else None
 
 
+def _complete_horizon(context):
+    """1 only for a normal end spanning the declared simulation interval."""
+    time = context.trace.time
+    # sampled_run clips its final step to duration; a tolerance would admit a prefix.
+    return int(
+        context.trace.terminal_reason == "t_final"
+        and time.size > 0
+        and time[0] == 0
+        and np.isfinite(time[-1])
+        and time[-1] == context.spec.data["duration"]
+    )
+
+
 def _angles(context):
     base = context.plant.duk.model.bodies[0].joint
     values = np.array(
@@ -178,6 +191,7 @@ def benchmark_registry():
     registry = standard_registry()
     registry.metrics.update(
         {
+            "complete_horizon": _complete_horizon,
             "energy_drift": lambda c: mechanics.energy_drift(_channel(c, "energy")),
             "penetration": lambda c: _contact_measure(c, "gaps", mechanics.penetration),
             "peak_slip": lambda c: _contact_measure(

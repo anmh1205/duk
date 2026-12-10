@@ -75,6 +75,7 @@
     ]
   },
   "metrics": [
+    "complete_horizon",
     "settling_time",
     "final_lean",
     "peak_lean",
@@ -87,6 +88,9 @@
     "fallback_time"
   ],
   "acceptance": {
+    "complete_horizon": {
+      "min": 1
+    },
     "settling_time": {
       "max": 0.85
     },
