@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   harmonic:
-    name: Public static, moving and camera checks
+    name: Public Gazebo runtime controls
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
@@ -146,6 +146,46 @@ jobs:
             } | tee -a "$GITHUB_STEP_SUMMARY"
           fi
 
+      - name: Verify native detachable closed-loop motion on a public bench
+        id: native_loop
+        if: ${{ !cancelled() && steps.synthetic.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          docker compose -f compose.yaml -f environment/compose/simulation.yaml \
+            -f .local/simulation/compose.json exec -T dev bash -lc '
+              set -eo pipefail
+              source /opt/ros/jazzy/setup.bash
+              python -m pytest -q tools/validation/test_smoke_public_gazebo_loop.py
+              python tools/environment-check/smoke-public-gazebo-loop.py \
+                --out .local/simulation/public-loop.json
+            '
+          {
+            printf '### Native public closed-loop control (not R42)\n\n'
+            printf 'Exact checkout: `%s`\n\n~~~json\n' "$GITHUB_SHA"
+            cat .local/simulation/public-loop.json
+            printf '~~~\n'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Build and run the native Gazebo public collision observer
+        id: native_collision
+        if: ${{ !cancelled() && steps.synthetic.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          docker compose -f compose.yaml -f environment/compose/simulation.yaml \
+            -f .local/simulation/compose.json exec -T dev bash -lc '
+              set -eo pipefail
+              source /opt/ros/jazzy/setup.bash
+              python -m pytest -q tools/environment-check/gazebo-collision-observer/test_fixture.py
+              python3 tools/environment-check/gazebo-collision-observer/run_fixture.py \
+                --out .local/simulation/gazebo-public-collision-observation.json
+            '
+          {
+            printf '### Native public Gazebo collision components (not contact acceptance)\n\n'
+            printf 'Exact checkout: `%s`\n\n~~~json\n' "$GITHUB_SHA"
+            cat .local/simulation/gazebo-public-collision-observation.json
+            printf '~~~\n'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Capture real Gazebo RGB pixels from a public synthetic scene
         id: camera
         if: ${{ !cancelled() && steps.synthetic.outcome == 'success' }}
@@ -185,10 +225,12 @@ jobs:
           SYNTHETIC_STATUS: ${{ steps.synthetic.outcome }}
           MOVING_STATUS: ${{ steps.moving.outcome }}
           CAMERA_STATUS: ${{ steps.camera.outcome }}
+          LOOP_STATUS: ${{ steps.native_loop.outcome }}
+          COLLISION_STATUS: ${{ steps.native_collision.outcome }}
           YAW_STATUS: ${{ steps.yaw.outcome }}
         run: |
-          printf 'Checkout `%s`: canonical **%s**; synthetic static **%s**; open-tree moving **%s**; exact-grid yaw **%s**; camera **%s**. No private CAD or loop acceptance attempted.\n' \
-            "$GITHUB_SHA" "$CANONICAL_STATUS" "$SYNTHETIC_STATUS" "$MOVING_STATUS" "$YAW_STATUS" "$CAMERA_STATUS" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Checkout `%s`: canonical **%s**; synthetic static **%s**; open-tree moving **%s**; exact-grid yaw **%s**; native public loop **%s**; native public collision **%s**; camera **%s**. No private CAD acceptance attempted.\n' \
+            "$GITHUB_SHA" "$CANONICAL_STATUS" "$SYNTHETIC_STATUS" "$MOVING_STATUS" "$YAW_STATUS" "$LOOP_STATUS" "$COLLISION_STATUS" "$CAMERA_STATUS" >> "$GITHUB_STEP_SUMMARY"
           cat /tmp/duk-preview.log 2>/dev/null || true
 
       - name: Stop the CI simulation environment

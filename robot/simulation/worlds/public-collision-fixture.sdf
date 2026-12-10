@@ -1,0 +1,45 @@
+<?xml version="1.0"?>
+<!-- Analytic STATIC calibration rig, not DUK CAD, geometry, or dynamics. -->
+<sdf version="1.10">
+  <world name="duk_collision_bench">
+    <physics name="bench" type="ignored"><max_step_size>0.001</max_step_size></physics>
+    <plugin filename="gz-sim-physics-system" name="gz::sim::systems::Physics"/>
+    <plugin filename="duk_collision_observer" name="duk::CollisionObserver"/>
+    <model name="test_rig">
+      <static>true</static>
+      <pose degrees="true">1 2 0.5 0 0 90</pose>
+      <link name="left_link">
+        <pose degrees="true">0 0.4 0.4 0 0 90</pose>
+        <collision name="left_cylinder">
+          <pose degrees="true">0.10 0.02 0.03 0 90 0</pose>
+          <geometry><cylinder><radius>0.13</radius><length>0.07</length></cylinder></geometry>
+        </collision>
+        <!-- A real same-name entity, but in the wrong link. -->
+        <collision name="right_cylinder">
+          <geometry><sphere><radius>0.015</radius></sphere></geometry>
+        </collision>
+        <visual name="wrong_for_collision">
+          <pose>0.6 0.2 0.3 0 0 0</pose>
+          <geometry><sphere><radius>0.6</radius></sphere></geometry>
+        </visual>
+      </link>
+      <link name="right_link">
+        <pose>0 -0.4 0.35 0 0 0</pose>
+        <collision name="right_cylinder">
+          <pose degrees="true">-0.05 0.02 0.04 90 0 0</pose>
+          <geometry><cylinder><radius>0.11</radius><length>0.08</length></cylinder></geometry>
+        </collision>
+      </link>
+    </model>
+    <model name="test_ground">
+      <static>true</static><pose>0 0 -0.1 0 0 0</pose>
+      <link name="plane_link">
+        <pose>0.2 0 0 0 0 0</pose>
+        <collision name="support_plane">
+          <pose degrees="true">0 0.1 0.025 30 0 0</pose>
+          <geometry><plane><normal>0 0.6 0.8</normal><size>10 10</size></plane></geometry>
+        </collision>
+      </link>
+    </model>
+  </world>
+</sdf>
