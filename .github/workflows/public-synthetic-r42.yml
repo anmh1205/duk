@@ -250,7 +250,8 @@ jobs:
               source /opt/ros/jazzy/setup.bash
               python -m pytest -q tools/environment-check/gazebo-collision-observer/test_fixture.py
               python3 tools/environment-check/gazebo-collision-observer/run_fixture.py \
-                --out .local/simulation/gazebo-public-collision-observation.json
+                --out .local/simulation/gazebo-public-collision-observation.json \
+                --camber-out .local/simulation/public-static-wheel-camber.json
             '
           {
             printf '### Native public Gazebo collision components (not contact acceptance)\n\n'
@@ -258,6 +259,22 @@ jobs:
             cat .local/simulation/gazebo-public-collision-observation.json
             printf '~~~\n'
           } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Report signed-camber ECM geometry without overriding test status
+        if: ${{ !cancelled() && (steps.native_collision.outcome == 'success' || steps.native_collision.outcome == 'failure') }}
+        run: |
+          set -euo pipefail
+          if test -f .local/simulation/public-static-wheel-camber.json; then
+            {
+              printf '### Public static signed-camber ECM geometry (not native distance or contact)\n\n'
+              printf 'Exact checkout: `%s`\n\n~~~json\n' "$GITHUB_SHA"
+              cat .local/simulation/public-static-wheel-camber.json
+              printf '~~~\n'
+            } | tee -a "$GITHUB_STEP_SUMMARY"
+          elif test "${{ steps.native_collision.outcome }}" = success; then
+            echo "Missing signed-camber report after reported success" >&2
+            exit 1
+          fi
 
       - name: Capture real Gazebo RGB pixels from a public synthetic scene
         id: camera

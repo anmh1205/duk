@@ -32,7 +32,7 @@ def check_vec(actual, expected):
     if not isinstance(actual, list) or len(actual) != len(expected):
         raise ValueError("incorrect vector dimension")
     if not all(
-        type(a) in (int, float) and math.isfinite(a) and abs(a - b) <= ATOL
+        type(a) in (int, float) and b - ATOL <= a <= b + ATOL
         for a, b in zip(actual, expected, strict=True)
     ):
         raise ValueError(f"measurement {actual!r} does not match {expected!r}")
@@ -46,7 +46,7 @@ def check_q(actual, expected):
         check_vec(actual, [-a for a in expected])
 
 
-def validate(obs):
+def validate_header(obs):
     if (
         obs["schema"] != "duk.gazebo.ecm-collision.v1"
         or obs["source"] != "PostUpdate.ECM"
@@ -68,6 +68,9 @@ def validate(obs):
     if len(set(entities)) != 3 or not all(type(i) is int and i > 0 for i in entities):
         raise ValueError("expected distinct collision entities")
 
+
+def validate(obs):
+    validate_header(obs)
     # Closed-form answers, independent of the fixture parser and plugin.
     h = math.sqrt(0.5)
     for side, pos, axis, quat, dims in [
@@ -138,11 +141,30 @@ def records(log, prefix):
     ]
 
 
-def parsed(log):
+def read_observation(log):
     rows = records(log, PREFIX)
     if records(log, ERROR) or len(rows) != 1:
         raise ValueError(f"expected one live observer record:\n{log[-4000:]}")
-    obj = json.loads(rows[0], object_pairs_hook=exact_keys)
+
+    def reject_constant(value):
+        raise ValueError(f"nonfinite JSON constant {value}")
+
+    def finite_float(value):
+        number = float(value)
+        if not math.isfinite(number):
+            raise ValueError("nonfinite JSON number")
+        return number
+
+    return json.loads(
+        rows[0],
+        object_pairs_hook=exact_keys,
+        parse_constant=reject_constant,
+        parse_float=finite_float,
+    )
+
+
+def parsed(log):
+    obj = read_observation(log)
     validate(obj)
     return obj
 
@@ -197,7 +219,17 @@ def negative_controls(tmp, build, fixture):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True)
-    out = parser.parse_args().out
+    parser.add_argument(
+        "--camber-out", type=Path, help="Also qualify the three signed-camber worlds"
+    )
+    args = parser.parse_args()
+    out = args.out
+    if args.camber_out and (
+        args.camber_out.exists() or args.camber_out.resolve() == out.resolve()
+    ):
+        raise FileExistsError(
+            f"camber evidence needs a fresh, distinct path: {args.camber_out}"
+        )
     if out.exists():
         raise FileExistsError(f"refusing to replace prior evidence: {out}")
     with tempfile.TemporaryDirectory(prefix="duk-collision-") as name:
@@ -219,10 +251,26 @@ def main():
             "plugin_sha256": sha256(build / "libduk_collision_observer.so"),
             "absolute_tolerance": ATOL,
         }
+        write_report(out, data)
+        print(f"Public static ECM collision calibration passed: {out}")
+        if args.camber_out:
+            import sys
+
+            from camber_study import study
+
+            report = study(tmp, build, fixture, sources, sys.modules[__name__])
+            write_report(args.camber_out, report)
+            if not report["accepted"]:
+                raise ValueError(
+                    f"static signed-camber geometry rejected: {args.camber_out}"
+                )
+            print(f"Public static ECM signed-camber geometry passed: {args.camber_out}")
+
+
+def write_report(out, data):
     out.parent.mkdir(parents=True, exist_ok=True)
     with out.open("x") as f:
         f.write(json.dumps(data, indent=2, allow_nan=False) + "\n")
-    print(f"Public static ECM collision calibration passed: {out}")
 
 
 if __name__ == "__main__":
