@@ -1,0 +1,117 @@
+<?xml version="1.0"?>
+<!-- A generic, static camera test target made solely from primitives. Not R42 CAD. -->
+<sdf version="1.10">
+  <world name="duk_public_camera">
+    <physics name="fixture_clock" type="ignored"><max_step_size>0.002</max_step_size><real_time_factor>1</real_time_factor></physics>
+    <plugin filename="gz-sim-physics-system" name="gz::sim::systems::Physics"/>
+    <plugin filename="gz-sim-sensors-system" name="gz::sim::systems::Sensors"><render_engine>ogre2</render_engine></plugin>
+    <scene><ambient>0.58 0.58 0.58 1</ambient><background>0.32 0.34 0.37 1</background></scene>
+    <light name="key" type="directional">
+      <cast_shadows>true</cast_shadows><pose>3 -4 8 0 0 0</pose>
+      <diffuse>0.83 0.83 0.83 1</diffuse><specular>0.1 0.1 0.1 1</specular><direction>-0.5 0.6 -1</direction>
+    </light>
+    <model name="floor"><static>true</static><link name="plate">
+      <visual name="gray_ground"><pose>0 0 -0.05 0 0 0</pose><geometry><box><size>14 14 0.1</size></box></geometry>
+        <material><ambient>0.27 0.28 0.29 1</ambient><diffuse>0.27 0.28 0.29 1</diffuse></material>
+      </visual>
+    </link></model>
+    <model name="public_wheel_leg_target">
+      <static>true</static>
+      <link name="display">
+        <visual name="body">
+          <pose>0 0 1.58 0 0 0</pose>
+          <geometry><box><size>0.72 1.1 0.35</size></box></geometry>
+          <material><ambient>0.04 0.55 0.70 1</ambient><diffuse>0.04 0.55 0.70 1</diffuse></material>
+        </visual>
+        <visual name="top">
+          <pose>0 0 1.80 0 0 0</pose>
+          <geometry><box><size>0.62 0.94 0.1</size></box></geometry>
+          <material><ambient>0.055 0.07 0.085 1</ambient><diffuse>0.055 0.07 0.085 1</diffuse></material>
+        </visual>
+        <visual name="front_band">
+          <pose>0.37 0 1.59 0 0 0</pose>
+          <geometry><box><size>0.035 0.82 0.07</size></box></geometry>
+          <material><ambient>0.56 0.65 0.71 1</ambient><diffuse>0.56 0.65 0.71 1</diffuse></material>
+        </visual>
+        <visual name="left_hip">
+          <pose>-0.12 0.53 1.42 1.5707963267948966 0 0</pose>
+          <geometry><cylinder><radius>0.145</radius><length>0.18</length></cylinder></geometry>
+          <material><ambient>0.95 0.36 0.05 1</ambient><diffuse>0.95 0.36 0.05 1</diffuse></material>
+        </visual>
+        <visual name="left_knee">
+          <pose>0.19 0.53 0.94 1.5707963267948966 0 0</pose>
+          <geometry><cylinder><radius>0.12</radius><length>0.15</length></cylinder></geometry>
+          <material><ambient>0.56 0.65 0.71 1</ambient><diffuse>0.56 0.65 0.71 1</diffuse></material>
+        </visual>
+        <visual name="left_wheel">
+          <pose>-0.08 0.53 0.37 1.5707963267948966 0 0</pose>
+          <geometry><cylinder><radius>0.37</radius><length>0.21</length></cylinder></geometry>
+          <material><ambient>0.055 0.07 0.085 1</ambient><diffuse>0.055 0.07 0.085 1</diffuse></material>
+        </visual>
+        <visual name="left_hub">
+          <pose>-0.08 0.53 0.37 1.5707963267948966 0 0</pose>
+          <geometry><cylinder><radius>0.18</radius><length>0.23</length></cylinder></geometry>
+          <material><ambient>0.95 0.36 0.05 1</ambient><diffuse>0.95 0.36 0.05 1</diffuse></material>
+        </visual>
+        <visual name="left_axle">
+          <pose>-0.08 0.53 0.37 1.5707963267948966 0 0</pose>
+          <geometry><cylinder><radius>0.065</radius><length>0.25</length></cylinder></geometry>
+          <material><ambient>0.56 0.65 0.71 1</ambient><diffuse>0.56 0.65 0.71 1</diffuse></material>
+        </visual>
+        <visual name="left_upper">
+          <pose>0.0350 0.53 1.1800 0 2.56815213 0</pose>
+          <geometry><box><size>0.16 0.12 0.5714</size></box></geometry>
+          <material><ambient>0.04 0.55 0.70 1</ambient><diffuse>0.04 0.55 0.70 1</diffuse></material>
+        </visual>
+        <visual name="left_lower">
+          <pose>0.0550 0.53 0.6550 0 -2.69921843 0</pose>
+          <geometry><box><size>0.13 0.12 0.63071</size></box></geometry>
+          <material><ambient>0.95 0.36 0.05 1</ambient><diffuse>0.95 0.36 0.05 1</diffuse></material>
+        </visual>
+        <visual name="right_hip">
+          <pose>-0.12 -0.53 1.42 1.5707963267948966 0 0</pose>
+          <geometry><cylinder><radius>0.145</radius><length>0.18</length></cylinder></geometry>
+          <material><ambient>0.95 0.36 0.05 1</ambient><diffuse>0.95 0.36 0.05 1</diffuse></material>
+        </visual>
+        <visual name="right_knee">
+          <pose>0.19 -0.53 0.94 1.5707963267948966 0 0</pose>
+          <geometry><cylinder><radius>0.12</radius><length>0.15</length></cylinder></geometry>
+          <material><ambient>0.56 0.65 0.71 1</ambient><diffuse>0.56 0.65 0.71 1</diffuse></material>
+        </visual>
+        <visual name="right_wheel">
+          <pose>-0.08 -0.53 0.37 1.5707963267948966 0 0</pose>
+          <geometry><cylinder><radius>0.37</radius><length>0.21</length></cylinder></geometry>
+          <material><ambient>0.055 0.07 0.085 1</ambient><diffuse>0.055 0.07 0.085 1</diffuse></material>
+        </visual>
+        <visual name="right_hub">
+          <pose>-0.08 -0.53 0.37 1.5707963267948966 0 0</pose>
+          <geometry><cylinder><radius>0.18</radius><length>0.23</length></cylinder></geometry>
+          <material><ambient>0.95 0.36 0.05 1</ambient><diffuse>0.95 0.36 0.05 1</diffuse></material>
+        </visual>
+        <visual name="right_axle">
+          <pose>-0.08 -0.53 0.37 1.5707963267948966 0 0</pose>
+          <geometry><cylinder><radius>0.065</radius><length>0.25</length></cylinder></geometry>
+          <material><ambient>0.56 0.65 0.71 1</ambient><diffuse>0.56 0.65 0.71 1</diffuse></material>
+        </visual>
+        <visual name="right_upper">
+          <pose>0.0350 -0.53 1.1800 0 2.56815213 0</pose>
+          <geometry><box><size>0.16 0.12 0.5714</size></box></geometry>
+          <material><ambient>0.04 0.55 0.70 1</ambient><diffuse>0.04 0.55 0.70 1</diffuse></material>
+        </visual>
+        <visual name="right_lower">
+          <pose>0.0550 -0.53 0.6550 0 -2.69921843 0</pose>
+          <geometry><box><size>0.13 0.12 0.63071</size></box></geometry>
+          <material><ambient>0.95 0.36 0.05 1</ambient><diffuse>0.95 0.36 0.05 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+    <model name="fixture_camera"><static>true</static><pose>3.6 -4.5 2.55 0 0.27 2.24554</pose>
+      <link name="stand"><sensor name="rgb" type="camera">
+        <topic>/world/duk_public_camera/camera/image</topic><always_on>true</always_on><update_rate>8</update_rate>
+        <camera><horizontal_fov>0.64</horizontal_fov><image><width>640</width><height>400</height><format>R8G8B8</format></image>
+          <clip><near>0.1</near><far>30</far></clip><optical_frame_id>duk_public_camera_optical</optical_frame_id>
+        </camera>
+      </sensor></link>
+    </model>
+  </world>
+</sdf>

@@ -1,0 +1,102 @@
+<?xml version='1.0' encoding='utf-8'?>
+<sdf version="1.10">
+  <!-- Public PosePublisher transport fixture only. No R42 geometry, contacts, or closed chains. -->
+  <world name="duk_pose_fixture_world">
+    <gravity>0 0 -0.2</gravity>
+    <physics name="fixture_step" type="ignored">
+      <max_step_size>0.002</max_step_size>
+      <real_time_factor>1</real_time_factor>
+    </physics>
+    <plugin filename="gz-sim-physics-system" name="gz::sim::systems::Physics" />
+    <model name="duk_pose_fixture" canonical_link="left_bc">
+      <pose>0.4 -0.2 2 0.1 -0.2 0.3</pose>
+      <plugin filename="gz-sim-pose-publisher-system" name="gz::sim::systems::PosePublisher">
+        <topic>/world/duk_pose_fixture_world/model/duk_pose_fixture/pose</topic>
+        <publish_link_pose>true</publish_link_pose>
+        <publish_model_pose>true</publish_model_pose>
+        <publish_nested_model_pose>false</publish_nested_model_pose>
+        <static_publisher>false</static_publisher>
+        <use_pose_vector_msg>true</use_pose_vector_msg>
+        <update_frequency>100</update_frequency>
+      </plugin>
+      <link name="left_bc">
+        <pose>-0.14 0.20 0 0 0 0</pose>
+        <inertial>
+          <mass>0.2</mass>
+          <inertia>
+            <ixx>0.001</ixx>
+            <iyy>0.001</iyy>
+            <izz>0.001</izz>
+          </inertia>
+        </inertial>
+      </link>
+      <link name="left_cd">
+        <pose>-0.02 0.20 0 0 0 0</pose>
+        <inertial>
+          <mass>0.2</mass>
+          <inertia>
+            <ixx>0.001</ixx>
+            <iyy>0.001</iyy>
+            <izz>0.001</izz>
+          </inertia>
+        </inertial>
+      </link>
+      <link name="right_bc">
+        <pose>-0.14 -0.20 0 0 0 0</pose>
+        <inertial>
+          <mass>0.2</mass>
+          <inertia>
+            <ixx>0.001</ixx>
+            <iyy>0.001</iyy>
+            <izz>0.001</izz>
+          </inertia>
+        </inertial>
+      </link>
+      <link name="right_cd">
+        <pose>-0.02 -0.20 0 0 0 0</pose>
+        <inertial>
+          <mass>0.2</mass>
+          <inertia>
+            <ixx>0.001</ixx>
+            <iyy>0.001</iyy>
+            <izz>0.001</izz>
+          </inertia>
+        </inertial>
+      </link>
+      <joint name="left_sweep" type="revolute">
+        <parent>left_bc</parent>
+        <child>left_cd</child>
+        <axis>
+          <xyz>0 1 0</xyz>
+          <limit>
+            <lower>-1.0e16</lower>
+            <upper>1.0e16</upper>
+          </limit>
+        </axis>
+      </joint>
+      <plugin filename="gz-sim-joint-controller-system" name="gz::sim::systems::JointController">
+        <joint_name>left_sweep</joint_name>
+        <initial_velocity>0.6</initial_velocity>
+      </plugin>
+      <joint name="right_sweep" type="revolute">
+        <parent>right_bc</parent>
+        <child>right_cd</child>
+        <axis>
+          <xyz>0 1 0</xyz>
+          <limit>
+            <lower>-1.0e16</lower>
+            <upper>1.0e16</upper>
+          </limit>
+        </axis>
+      </joint>
+      <plugin filename="gz-sim-joint-controller-system" name="gz::sim::systems::JointController">
+        <joint_name>right_sweep</joint_name>
+        <initial_velocity>-0.9</initial_velocity>
+      </plugin>
+      <joint name="fixture_tie" type="fixed">
+        <parent>left_bc</parent>
+        <child>right_bc</child>
+      </joint>
+    </model>
+  </world>
+</sdf>

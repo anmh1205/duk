@@ -1,4 +1,4 @@
-name: Public synthetic R42 static smoke
+name: Public Gazebo evidence
 
 # Isolated validation branch only. No production deployments or private CAD.
 on:
@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   harmonic:
-    name: Canonical preview and synthetic static smoke
+    name: Public static, moving and camera checks
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
@@ -92,14 +92,69 @@ jobs:
             printf '~~~\n'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Mark failed or unrun observations; no synthetic acceptance
+      - name: Capture real moving Pose_V on the open-tree fixture
+        id: moving
+        if: ${{ !cancelled() && steps.synthetic.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          docker compose -f compose.yaml -f environment/compose/simulation.yaml \
+            -f .local/simulation/compose.json exec -T dev bash -lc '
+              set -eo pipefail
+              source /opt/ros/jazzy/setup.bash
+              python -m pytest -q tools/validation/test_r42_gazebo_poses.py \
+                tools/validation/test_r42_gazebo_capture.py tools/validation/test_smoke_public_moving_poses.py
+              python tools/environment-check/smoke-public-moving-poses.py \
+                --out .local/simulation/public-moving-poses.json
+            '
+          {
+            printf '### Open-tree live moving-pose check (not R42 closure)\n\n'
+            printf 'Exact checkout: `%s`\n\n~~~json\n' "$GITHUB_SHA"
+            cat .local/simulation/public-moving-poses.json
+            printf '~~~\n'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Capture real Gazebo RGB pixels from a public synthetic scene
+        id: camera
+        if: ${{ !cancelled() && steps.synthetic.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          docker compose -f compose.yaml -f environment/compose/simulation.yaml \
+            -f .local/simulation/compose.json exec -T dev bash -lc '
+              set -eo pipefail
+              source /opt/ros/jazzy/setup.bash
+              python -m pytest -q tools/validation/test_smoke_public_gazebo_camera.py
+              python tools/environment-check/smoke-public-gazebo-camera.py \
+                --out .local/simulation/public-camera.png --report .local/simulation/public-camera.json
+            '
+          {
+            printf '### Public synthetic Gazebo camera (not robot CAD)\n\n'
+            printf 'Exact checkout: `%s`\n\n~~~json\n' "$GITHUB_SHA"
+            cat .local/simulation/public-camera.json
+            printf '~~~\n'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Store public synthetic Gazebo camera evidence
+        if: ${{ !cancelled() && steps.camera.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: public-gazebo-camera-evidence
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            .local/simulation/public-camera.png
+            .local/simulation/public-camera.json
+
+      - name: State each acceptance boundary on failure
         if: failure()
         env:
           CANONICAL_STATUS: ${{ steps.canonical.outcome }}
           SYNTHETIC_STATUS: ${{ steps.synthetic.outcome }}
+          MOVING_STATUS: ${{ steps.moving.outcome }}
+          CAMERA_STATUS: ${{ steps.camera.outcome }}
         run: |
-          printf 'Checkout `%s`: canonical step **%s**; synthetic step **%s**. No synthetic pass reported by this job.\n' \
-            "$GITHUB_SHA" "$CANONICAL_STATUS" "$SYNTHETIC_STATUS" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Checkout `%s`: canonical **%s**; synthetic static **%s**; open-tree moving **%s**; camera **%s**. No private CAD or loop acceptance attempted.\n' \
+            "$GITHUB_SHA" "$CANONICAL_STATUS" "$SYNTHETIC_STATUS" "$MOVING_STATUS" "$CAMERA_STATUS" >> "$GITHUB_STEP_SUMMARY"
           cat /tmp/duk-preview.log 2>/dev/null || true
 
       - name: Stop the CI simulation environment
