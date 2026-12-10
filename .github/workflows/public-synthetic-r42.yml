@@ -206,7 +206,7 @@ jobs:
             printf '~~~\n'
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: Check native centroidal momentum on the same public floating loop
+      - name: Check centroidal momentum and native point velocities on the public floating loop
         id: native_momentum
         if: ${{ !cancelled() && steps.native_floating_loop.outcome == 'success' }}
         run: |
@@ -215,24 +215,24 @@ jobs:
             -f .local/simulation/compose.json exec -T dev bash -lc '
               set -eo pipefail
               source /opt/ros/jazzy/setup.bash
-              python -m pytest -q tools/environment-check/gazebo-momentum-observer/test_public_native_momentum.py
+              python -m pytest -q tools/environment-check/gazebo-momentum-observer/
               python tools/environment-check/gazebo-momentum-observer/run_fixture.py \
                 --out .local/simulation/public-floating-momentum.json
             '
           {
-            printf '### Native public centroidal momentum (not R42)\n\n'
+            printf '### Native public centroidal momentum and point velocity (not R42)\n\n'
             printf 'Exact checkout: `%s`\n\n~~~json\n' "$GITHUB_SHA"
             cat .local/simulation/public-floating-momentum.json
             printf '~~~\n'
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: Preserve numeric momentum rejection without changing its verdict
+      - name: Preserve numeric momentum or point-velocity rejection without changing its verdict
         if: ${{ !cancelled() && steps.native_momentum.outcome == 'failure' }}
         run: |
           set -euo pipefail
           if test -f .local/simulation/public-floating-momentum.json; then
             {
-              printf '### Public native momentum was not accepted\n\n'
+              printf '### Public momentum/point-velocity qualification was not accepted; see separate gate statuses\n\n'
               printf 'Exact checkout: `%s`\n\n~~~json\n' "$GITHUB_SHA"
               cat .local/simulation/public-floating-momentum.json
               printf '~~~\n'
@@ -305,7 +305,7 @@ jobs:
           COLLISION_STATUS: ${{ steps.native_collision.outcome }}
           YAW_STATUS: ${{ steps.yaw.outcome }}
         run: |
-          printf 'Checkout `%s`: canonical **%s**; synthetic static **%s**; open-tree moving **%s**; exact-grid yaw **%s**; native anchored loop **%s**; native floating loop **%s**; dynamic ROS bridge **%s**; native momentum **%s**; native public collision **%s**; camera **%s**. No private CAD acceptance attempted.\n' \
+          printf 'Checkout `%s`: canonical **%s**; synthetic static **%s**; open-tree moving **%s**; exact-grid yaw **%s**; native anchored loop **%s**; native floating loop **%s**; dynamic ROS bridge **%s**; native momentum and point velocity **%s**; native public collision **%s**; camera **%s**. No private CAD acceptance attempted.\n' \
             "$GITHUB_SHA" "$CANONICAL_STATUS" "$SYNTHETIC_STATUS" "$MOVING_STATUS" "$YAW_STATUS" "$LOOP_STATUS" "$FLOATING_LOOP_STATUS" "$DYNAMIC_ROS_STATUS" "$MOMENTUM_STATUS" "$COLLISION_STATUS" "$CAMERA_STATUS" >> "$GITHUB_STEP_SUMMARY"
           cat /tmp/duk-preview.log 2>/dev/null || true
 

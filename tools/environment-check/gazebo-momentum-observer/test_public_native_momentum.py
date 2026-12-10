@@ -245,6 +245,67 @@ def test_rejected_run_persists_only_aggregate_and_still_raises(
         m.run(out)
     report = json.loads(out.read_text())["native_momentum"]
     assert report["accepted"] is False
+    assert report["momentum_accepted"] is False
+    assert report["point_velocity_status"] == "not_evaluated"
     assert report["linear_residual_peak_ns"] == rows[22]["ns"]
     assert report["max_linear_impulse_residual_N_s"] == pytest.approx(0.04)
     assert report["transport_ECM_pose_pairs"] == 280
+
+
+def test_point_gate_refuses_vacuous_channels_even_if_momentum_passes(
+    reference, pose_report
+):
+    # This old momentum-only analytic fixture deliberately holds orientations
+    # fixed while fabricating cancelling spins. It must NOT qualify point rates.
+    rows = copy.deepcopy(reference)
+    for row in rows:
+        row["probe_local_m"] = list(m.PROBE)
+        for body in row["links"].values():
+            body["vp"] = body["v0"]
+    raw = encoded(rows)
+    assert m.measure(raw, VERSION, pose_report)["accepted"]
+    with pytest.raises(m.ThresholdFailure, match="point velocity") as ex:
+        m.measure(raw, VERSION, pose_report, check_point_velocity=True)
+    assert ex.value.report["accepted"] is False
+    assert ex.value.report["momentum_accepted"] is True
+    assert ex.value.report["point_velocity_status"] == "failed"
+    check = ex.value.report["native_point_velocity"]
+    assert len(bytes.fromhex(check["transport_pose_witness_sha256"])) == 32
+    assert check["point_velocity_pairs"] == 224 and not check["accepted"]
+
+
+def test_both_gates_accept_consistent_analytic_spinning_bodies(reference):
+    # Manufactured motion for the two numerical gates only, not an integration
+    # of the public linkage. Keep all COMs in pure ballistic translation, with
+    # equal and opposite angular momenta on two equal-y-inertia bodies.
+    rows = copy.deepcopy(reference)
+    witness = {}
+    inertials = m.declared()
+    for row in rows:
+        t = row["ns"] * 1e-9
+        row["probe_local_m"] = list(m.PROBE)
+        witness[row["ns"]] = {}
+        for name, body in row["links"].items():
+            _, offset, local_inertia_rotation, tensor = inertials[name]
+            speed = {"link_1": 0.75, "link_4": -0.75}.get(name, 0.0)
+            omega = np.array([0.0, speed, 0.0])
+            rotation = Rotation.from_rotvec(omega * t)
+            Qi = rotation * local_inertia_rotation
+            origin = body["r"] - rotation.apply(offset)
+            vo = body["v"] - np.cross(omega, rotation.apply(offset))
+            body.update(
+                r0=origin.tolist(),
+                v0=vo.tolist(),
+                w=omega.tolist(),
+                vp=(vo + np.cross(omega, rotation.apply(m.PROBE))).tolist(),
+                q_wxyz=Qi.as_quat()[[3, 0, 1, 2]].tolist(),
+                I_world=(Qi.as_matrix() @ tensor @ Qi.as_matrix().T).tolist(),
+            )
+            witness[row["ns"]][name] = (origin, rotation)
+    poses = POSE | {"_pose_witness": m.pose_witness(witness)}
+    report = m.measure(encoded(rows), VERSION, poses, check_point_velocity=True)
+    assert report["accepted"] and report["momentum_accepted"]
+    assert report["point_velocity_status"] == "passed"
+    point = report["native_point_velocity"]
+    assert point["point_velocity_pairs"] == 224
+    assert point["max_point_speed_vector_error_m_s"] < 1e-8

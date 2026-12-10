@@ -17,7 +17,7 @@ On that *same run*, each unpaused 10 ms sample from 10–400 ms includes
 all seven physical links, including the dummy. A read-only PostUpdate
 records native mass, world gravity, world COM pose, world central inertia,
 COM velocity and angular velocity. PreUpdate only enables velocity checks.
-[Gazebo Sim 8.15's Link implementation](https://github.com/gazebosim/gz-sim/blob/gz-sim8_8.15.0/src/Link.cc)
+[Gazebo Sim 8.15's Link implementation](https://github.com/gazebosim/gz-sim/blob/gz-sim8_8.15.0/src/Link.cc#L259-L275)
 specifies its body-local offset overload; link-origin velocity alone is wrong
 for a rotating link with an offset inertial center. We separately check
 that offset velocity against origin velocity plus omega cross world offset,
@@ -41,3 +41,38 @@ assumed constant. The report hashes the native record, plugin sources and binary
 and states the actual vendor versions. This is neither a launch-time impulse
 test nor an independent readback of the solver, applied actuator force,
 contact, a wheel-legged robot, or a physical platform.
+
+## Independent world point-velocity gate
+
+On that same run, query [Gazebo's body-local offset overload](https://github.com/gazebosim/gz-sim/blob/gz-sim8_8.15.0/src/Link.cc#L259-L275)
+at a virtual point (0.2, 0.0, 0.1) m in each link's local frame. This is
+not a COM, a wheel or a point on a collision surface. Independently form
+its world position **only from** world-composed transport Pose_V, as
+`origin_W + R_WL @ offset_L`. Differentiate the world position with the
+centered 10 ms and 20 ms half-width stencils; compare
+`(4*D10 − D20)/3` directly to the *native* point velocity. In addition,
+differentiate `R_WL @ offset_L` alone and compare with native
+`v_point − v_origin`. The original momentum calculation still uses only
+the native velocities, never the derivative estimate.
+
+Score the 32 center ticks 30–80 ms and 130–380 ms (inclusive, step 10 ms),
+on all seven links: 224 vector comparisons. All five samples lie within
+the same commanded phase; no endpoint differencing, interpolation, fitted
+offset or claim about response exactly at the command transition.
+Frozen fixture gates, in m/s: max Euclidean vector discrepancy ≤0.012,
+rotation-only discrepancy ≤0.006 and max 10/20 ms stencil disagreement
+≤0.002. For orientation, even pure constant gravity under a 1 ms
+semi-implicit step yields a 0.004905 m/s velocity vs sampled-position
+half-step bias. We do **not** subtract it or assume an unknown solver
+error is bounded by stencil agreement. At least one and the same link
+must separate its probe and origin velocities by ≥0.05 m/s at both
+final scored ticks, rejecting a vacuous zero-rotation agreement.
+This checks two interfaces of one public simulation, not physical
+accuracy, a generalized wheel Jacobian, ROS delivery, or closed-loop control.
+
+The v2 receipt distinguishes overall acceptance, `momentum_accepted` and
+`point_velocity_status`. If momentum fails, the point gate is not evaluated.
+A point-only numerical rejection retains the successful momentum verdict.
+The SHA-256 of the canonical transport pose witness (sorted JSON keys,
+compact separators) and the native JSONL digest identify the inputs;
+neither authenticates a publisher.

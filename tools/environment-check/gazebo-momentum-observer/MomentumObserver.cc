@@ -85,6 +85,8 @@ class MomentumObserver final : public sim::System, public sim::ISystemPreUpdate,
       out << "{\"ns\":" << ns << ",\"dt\":" << dt << ",\"iteration\":" << info.iterations
           << ",\"gz_sim_build\":\"" << DUK_GZ_VERSION << "\",\"gravity\":";
       vector(out, *gravity);
+      const Vec probe{0.2, 0.0, 0.1};  // Virtual local point, not a wheel or a contact.
+      out << ",\"probe_local_m\":"; vector(out, probe);
       out << ",\"links\":{";
       bool first = true;
       for (const auto &[name, id] : ids) {
@@ -96,9 +98,10 @@ class MomentumObserver final : public sim::System, public sim::ISystemPreUpdate,
         const auto origin = link.WorldPose(ecm);
         const auto v0 = link.WorldLinearVelocity(ecm);
         const auto v = link.WorldLinearVelocity(ecm, inertial->Pose().Pos());
+        const auto vp = link.WorldLinearVelocity(ecm, probe);
         const auto w = link.WorldAngularVelocity(ecm);
         const auto I = link.WorldInertiaMatrix(ecm);
-        if (!p || !origin || !v0 || !v || !w || !I)
+        if (!p || !origin || !v0 || !v || !vp || !w || !I)
           throw std::runtime_error("incomplete native inertial/velocity state");
         if (!first) out << ',';
         first = false;
@@ -106,6 +109,7 @@ class MomentumObserver final : public sim::System, public sim::ISystemPreUpdate,
             << ",\"r\":";
         vector(out, p->Pos()); out << ",\"r0\":"; vector(out, origin->Pos());
         out << ",\"v\":"; vector(out, *v); out << ",\"v0\":"; vector(out, *v0);
+        out << ",\"vp\":"; vector(out, *vp);
         out << ",\"w\":"; vector(out, *w);
         const auto &q = p->Rot();
         out << ",\"q_wxyz\":[" << q.W() << ',' << q.X() << ',' << q.Y() << ',' << q.Z()

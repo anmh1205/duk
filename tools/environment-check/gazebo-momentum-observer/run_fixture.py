@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Same-run native centroidal momentum gate for the public floating four-bar."""
+"""Same-run native centroidal momentum and point velocities on a public four-bar."""
 
 import hashlib
 import importlib.util
@@ -27,6 +27,11 @@ MAX_H = 0.002  # N m s; < 1% of commanded 0.3 N m s joint impulse
 MIN_RELATIVE_W = 0.01  # rad/s; independently reject a frozen angular velocity channel
 POSE_MATCH = 1e-8  # Same logical pose, two independent representations (m, rad).
 MAX_BYTES = 1024 * 1024
+PROBE = (0.2, 0.0, 0.1)  # virtual link-local point [m], unrelated to a real robot
+POINT_MAX = 0.012  # m/s; 1 ms physics step under g gives 4.905 mm/s half-step bias
+ROTATING_MAX = 0.006  # m/s; rotational contribution, excluding common free fall
+STENCIL_MAX = 0.002  # m/s; difference between the two centered estimates
+MIN_POINT_EFFECT = 0.05  # m/s; require genuinely distinguishable probe vs origin
 
 
 def world_bytes():
@@ -134,7 +139,102 @@ def observe(deadline):
     )
 
 
-def measure(data, gz_version, pose_report):
+def point_velocity_gate(rows, witness):
+    """Exact-grid native velocities vs a *separate* Pose_V position history.
+
+    Caller must also pass the original same-run identity, pose and native
+    momentum gate. These two interfaces share a simulation, not an estimator.
+    """
+    grid = list(range(loop.TICK, floating.END + 1, loop.TICK))
+    names = sorted(loop.NAMES)
+    if len(rows) != len(grid) or len(witness) != len(grid):
+        raise ValueError("incomplete point velocity grid")
+    origin, arm, native_point, native_origin = [], [], [], []
+    for ns, row, pose in zip(grid, rows, witness, strict=True):
+        if (
+            type(row["ns"]) is not int
+            or row["ns"] != ns
+            or type(pose["ns"]) is not int
+            or pose["ns"] != ns
+            or set(row["links"]) != set(names)
+            or set(pose["links"]) != set(names)
+            or not np.array_equal(_array(row["probe_local_m"], (3,)), PROBE)
+        ):
+            raise ValueError("point velocity stamps, point or roster do not match")
+        o, r, vp, v0 = [], [], [], []
+        for n in names:
+            pos, quat = pose["links"][n]
+            q = _array(quat, (4,))
+            _same(np.linalg.norm(q), 1.0, "invalid point pose orientation")
+            o.append(_array(pos, (3,)))
+            r.append(Rotation.from_quat(q).apply(PROBE))
+            vp.append(_array(row["links"][n]["vp"], (3,)))
+            v0.append(_array(row["links"][n]["v0"], (3,)))
+        origin.append(o)
+        arm.append(r)
+        native_point.append(vp)
+        native_origin.append(v0)
+    origin, arm, vp, v0 = map(np.asarray, (origin, arm, native_point, native_origin))
+    keep = np.array(
+        [
+            i
+            for i in range(2, len(grid) - 2)
+            if grid[i + 2] <= floating.REST_END or grid[i - 2] > floating.REST_END
+        ]
+    )
+    h = loop.TICK * 1e-9
+
+    def derivatives(x):
+        fine = (x[keep + 1] - x[keep - 1]) / (2 * h)
+        coarse = (x[keep + 2] - x[keep - 2]) / (4 * h)
+        return (4 * fine - coarse) / 3, np.linalg.norm(fine - coarse, axis=-1)
+
+    velocity, stencil = derivatives(origin + arm)
+    rotation_velocity, rotation_stencil = derivatives(arm)
+    full_err = np.linalg.norm(velocity - vp[keep], axis=-1)
+    rotation_err = np.linalg.norm(rotation_velocity - (vp - v0)[keep], axis=-1)
+    frame_effect = np.linalg.norm((vp - v0)[keep], axis=-1)
+    if not all(
+        np.isfinite(x).all()
+        for x in (full_err, rotation_err, stencil, rotation_stencil, frame_effect)
+    ):
+        raise ValueError("nonfinite point velocity result")
+    fi, fj = np.unravel_index(np.argmax(full_err), full_err.shape)
+    # Two late *same-link* observations; a single anomalous vector cannot
+    # establish a physically distinguishable test point.
+    separation = float(frame_effect[-2:].min(axis=0).max())
+    max_stencil = float(max(stencil.max(), rotation_stencil.max()))
+    accepted = bool(
+        full_err.max() <= POINT_MAX
+        and rotation_err.max() <= ROTATING_MAX
+        and max_stencil <= STENCIL_MAX
+        and separation >= MIN_POINT_EFFECT
+    )
+    return {
+        "accepted": accepted,
+        "source": "native Link::WorldLinearVelocity(ECM, fixed link-local point) vs derivative of independently observed world Pose_V origin plus rotated point",
+        "scope": "same simulator; virtual point on seven public links, not wheel/ground, hardware, physical truth, ROS tracking or a derivative accuracy guarantee",
+        "comparison_frame": "world XYZ",
+        "probe_local_m": list(PROBE),
+        "source_period_ns": loop.TICK,
+        "centered_stencil_halfwidth_ms": [10, 20],
+        "estimator": "(4*D10-D20)/3; no time shift, interpolation, fitted bias or crossing 100 ms command boundary",
+        "scored_center_ns": [grid[i] for i in keep],
+        "scored_links": names,
+        "point_velocity_pairs": int(full_err.size),
+        "max_point_speed_vector_error_m_s": float(full_err.max()),
+        "rms_point_speed_vector_error_m_s": float(np.sqrt(np.mean(full_err**2))),
+        "max_error_stamp_ns": grid[keep[fi]],
+        "max_error_link": names[fj],
+        "max_rotating_contribution_error_m_s": float(rotation_err.max()),
+        "max_stencil_difference_m_s": max_stencil,
+        "supported_same_link_rotating_effect_m_s": separation,
+        "maxima_point_rotation_stencil_m_s": [POINT_MAX, ROTATING_MAX, STENCIL_MAX],
+        "minimum_supported_rotating_effect_m_s": MIN_POINT_EFFECT,
+    }
+
+
+def measure(data, gz_version, pose_report, *, check_point_velocity=False):
     # A same-run gate: no interpolation, no separate reference run masquerading
     # as a timestamp match, no partial intervals. Link/physics identities are
     # stable, measured at one PostUpdate for each row.
@@ -251,6 +351,10 @@ def measure(data, gz_version, pose_report):
     accepted = last_rate >= MIN_RELATIVE_W and peak_p <= MAX_P and peak_h <= MAX_H
     report = {
         "accepted": accepted,
+        "momentum_accepted": bool(accepted),
+        "point_velocity_status": "not_evaluated"
+        if check_point_velocity
+        else "not_requested",
         "source": "native Gazebo PostUpdate ECM; WorldInertialPose, WorldInertiaMatrix, WorldLinearVelocity(local COM), WorldAngularVelocity",
         "limits": "same-run public bench only, native ECM values not independent DART solver readback; reference is measured first sample, not launch t=0",
         "first_ns": grid[0],
@@ -284,6 +388,20 @@ def measure(data, gz_version, pose_report):
             f"{last_rate} rad/s (min {MIN_RELATIVE_W})",
             report,
         )
+    if check_point_velocity:
+        point = point_velocity_gate(rows, witness)
+        # Bind the independent geometry input, not only the C++ JSONL. This
+        # digest identifies the canonical collected content, not a publisher.
+        point["transport_pose_witness_sha256"] = hashlib.sha256(
+            json.dumps(
+                witness, sort_keys=True, separators=(",", ":"), allow_nan=False
+            ).encode("ascii")
+        ).hexdigest()
+        report["native_point_velocity"] = point
+        report["point_velocity_status"] = "passed" if point["accepted"] else "failed"
+        if not point["accepted"]:
+            report["accepted"] = False
+            raise ThresholdFailure("native point velocity gate failed", report)
     return report
 
 
@@ -321,7 +439,12 @@ def run(out, timeout=100):
             ):
                 raise ValueError("no complete bounded native telemetry file")
             try:
-                observation = measure(path.read_bytes(), version["gazebo_sim"], poses)
+                observation = measure(
+                    path.read_bytes(),
+                    version["gazebo_sim"],
+                    poses,
+                    check_point_velocity=True,
+                )
             except ThresholdFailure as err:
                 # Preserve numeric failure evidence, but still exit nonzero below.
                 observation = err.report
@@ -335,7 +458,7 @@ def run(out, timeout=100):
             timeout,
             build=world_bytes,
             observer_script=__file__,
-            schema="duk.public.gazebo-floating-four-bar-momentum.v1",
+            schema="duk.public.gazebo-floating-four-bar-momentum.v2",
             scope=floating.SCOPE,
             plugin_directory=build,
             inspect_native=inspect,
@@ -349,5 +472,5 @@ if __name__ == "__main__":
         run_fn=run,
         observe_fn=observe,
         description=__doc__,
-        success="Saved public native momentum report:",
+        success="Saved public native momentum and point-velocity report:",
     )
