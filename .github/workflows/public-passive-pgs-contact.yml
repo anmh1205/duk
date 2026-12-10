@@ -37,7 +37,7 @@ jobs:
           git merge-base --is-ancestor "$BASE" "$GITHUB_SHA"
           test "$(git rev-parse "$BASE^{tree}")" = d32849ccc1a30c7acd15b4408497ac22cc3e33c0
           python3 - <<'PY_SCOPE'
-          import os, subprocess
+          import hashlib, os, subprocess
           def git(*args):
               return subprocess.check_output(("git", *args))
           env = os.environ
@@ -48,7 +48,13 @@ jobs:
           if git("ls-files", "--others", "-z"):
               raise SystemExit("untracked inputs (including ignored files) are not allowed")
           expected = {f"{bench}/{n}".encode(): b"M" for n in
-                      ("fixtures.py", "test_fixtures.py", "run_passive.py", "test_run_passive.py")}
+                      ("fixtures.py", "test_fixtures.py", "run_passive.py", "test_run_passive.py",
+                       "closure_gate.py", "test_closure_gate.py")}
+          # The sole prospective numerical change uses scalar libm for atan2.
+          # Keep the reviewed implementation (including every threshold) exact.
+          closure = git("show", f"{head}:{bench}/closure_gate.py")
+          if hashlib.sha256(closure).hexdigest() != "37634a12120b1030772bdf094af018ef7b8458571d2eeedb58e8c05503f147eb":
+              raise SystemExit("closure scorer differs from reviewed scalar implementation")
           expected.update({f"{bench}/PGS-CANDIDATE.md".encode(): b"A",
                            b".github/workflows/public-passive-pgs-contact.yml": b"A"})
           def diff(old, new):
@@ -66,7 +72,7 @@ jobs:
                   found[path] = op
               return found
           if changes(base, head) != expected:
-              raise SystemExit("expected four regular-file edits and two regular-file additions")
+              raise SystemExit("expected six regular-file edits and two regular-file additions")
           # Also reject out-of-scope additions/reverts hidden in the branch history.
           for line in git("rev-list", "--parents", f"{base}..{head}").splitlines():
               parents = line.decode("ascii").split()

@@ -3,6 +3,7 @@
 import copy
 import importlib.util
 import json
+import math
 from pathlib import Path
 
 import numpy as np
@@ -376,3 +377,36 @@ def test_independent_strength_and_duration_discriminators(dt):
         score(make(dt=dt, impact=144_000_000, hinge_rad_s=0.2), dt_ns=dt)
     assert short.value.report["failures"] == ["sustained opposite hinge excursions"]
     assert score(make(dt=dt, impact=144_000_000, hinge_rad_s=0.4), dt_ns=dt)["accepted"]
+
+
+@pytest.mark.parametrize("offset", range(8))
+def test_scalar_angle_report_is_exact_for_strided_quaternions(offset):
+    # Identical values at all 64-byte offsets; no particular CPU dispatch
+    # implementation or libm output is assumed across different platforms.
+    rng = np.random.default_rng(1278)
+    q = rng.standard_normal((320, 4))
+    q /= np.linalg.norm(q, axis=1, keepdims=True)
+    q[:4, [1, 3]] = ((0.0, -1.0), (-0.0, -1.0), (1.0, 0.0), (-1.0, 0.0))
+    mem = np.empty(q.size + 8)
+    start = (offset - mem.ctypes.data // 8) % 8
+    other = mem[start : start + q.size].reshape(q.shape)
+    other[:] = q
+    assert other.ctypes.data % 64 == offset * 8
+    expected = np.array([math.atan2(row[1], row[3]) for row in q])
+    assert g._atan2(other[:, 1], other[:, 3]).tobytes() == expected.tobytes()
+
+
+def test_gate_does_not_depend_on_vector_atan2_dispatch(nominal, monkeypatch):
+    # Some vector kernels differ from libm by one ULP. Simulate only that
+    # dispatch difference; the archive, thresholds and all other math are fixed.
+    base = score(nominal)
+    original = np.arctan2
+
+    def alternate(y, x):
+        angle = original(y, x)
+        return np.where(np.abs(angle) > 0, np.nextafter(angle, 0.0), angle)
+
+    monkeypatch.setattr(np, "arctan2", alternate)
+    assert json.dumps(score(nominal), sort_keys=True) == json.dumps(
+        base, sort_keys=True
+    )

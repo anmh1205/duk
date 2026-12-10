@@ -90,6 +90,13 @@ def _norm(v):
     return np.linalg.norm(v, axis=1)
 
 
+def _atan2(y, x):
+    # The report is replayed byte for byte. Vector atan2 may choose different
+    # last bits for identical inputs; differentiating the angle amplifies that
+    # difference. Use the same scalar libm call per sample, never round results.
+    return np.fromiter((math.atan2(a, b) for a, b in zip(y, x, strict=True)), float)
+
+
 def _max(a):
     v = float(np.max(a))
     if not math.isfinite(v):
@@ -233,14 +240,14 @@ def score_closure(rows, *, topology, positive, dt_ns):
             # Y twist, independent of world or base attitude. Never assert equal
             # angular velocities across a true revolute degree of freedom.
             axis1 = rel.apply([0, 1, 0])
-            tilt = np.arctan2(_norm(axis1[:, [0, 2]]), axis1[:, 1])
+            tilt = _atan2(_norm(axis1[:, [0, 2]]), axis1[:, 1])
             ox, wx = _max(tilt), _max(_norm(wr[:, [0, 2]]))
             stats.update(axis_angle_rad=ox, off_axis_rate_rad_s=wx)
             check(key + ":hinge axis", ox <= AXIS_RAD)
             check(key + ":off-axis angular speed", wx <= AXIS_RAD_S)
             if key in ("A", "B"):
                 quat = rel.as_quat()
-                angles[key] = np.unwrap(2 * np.arctan2(quat[:, 1], quat[:, 3]))
+                angles[key] = np.unwrap(2 * _atan2(quat[:, 1], quat[:, 3]))
                 angles[key] -= 2 * math.pi * round(angles[key][0] / (2 * math.pi))
                 rates[key] = wr[:, 1]
         metrics[key] = stats

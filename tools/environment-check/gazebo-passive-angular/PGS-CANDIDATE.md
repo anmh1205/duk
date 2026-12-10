@@ -23,13 +23,26 @@ The original smoke workflow is neither replaced nor rerun by this job.
 The isolated branch is `ci/duk-passive-pgs-contact` in the public
 `anmh1205/duk` repository. Every push to that branch is checked against base
 `a5d7cc02e36e2ac25430b139bee33608e8a7abfa`, tree
-`d32849ccc1a30c7acd15b4408497ac22cc3e33c0`. Only four fixture/runner
-Python files may be edited relative to the base: `fixtures.py`,
-`test_fixtures.py`, `run_passive.py`, `test_run_passive.py`. Only this
+`d32849ccc1a30c7acd15b4408497ac22cc3e33c0`. Six files may be edited relative to the base: the
+fixture, runner, and closure scorer (`fixtures.py`, `run_passive.py`,
+`closure_gate.py`), and their three test files. Only this
 document and the candidate workflow may be added. The preflight also rejects
 merge commits, other changed paths even if later reverted, and untracked
-(including ignored) files. The observer, both scorers, original workflow,
-public source model and build environment therefore retain their base bytes.
+(including ignored) files. The observer, momentum scorer, original workflow,
+public source model and build environment retain their base bytes. A separate
+digest pins the reviewed closure scorer, including every frozen threshold.
+
+The [first PGS capture](https://github.com/anmh1205/duk/actions/runs/48651822123)
+passed all individual mechanical checks but **failed CI** at exact report
+replay. In its half-millisecond passive impact pair, identical native
+kinematic inputs produced different last bits of the reported B-hinge
+pose/rate discrepancy. The two values can be reproduced from those same
+inputs with vector and scalar `atan2`. New runs compute each twist and tilt
+angle using scalar `math.atan2` before the original unwrapping and scoring;
+they do not round data or loosen comparisons. The archive schema is unchanged:
+the exact-checkout source manifest distinguishes versions. Replaying the old
+archive with a changed scorer must fail; only a new capture and exact replay
+can qualify the change on this fixture.
 
 Start with the Actions summary's full checkout SHA, run ID/attempt, observed
 container and image IDs, capture result, replay result and file digests. The
