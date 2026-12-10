@@ -1,0 +1,188 @@
+name: Public passive four-bar impact
+
+# A separate synthetic experiment, not a pull-request, deployment or hardware gate.
+on:
+  push:
+    branches: ["ci/duk-r42-public-smoke"]
+    paths:
+      - ".github/workflows/public-passive-angular.yml"
+      - "tools/environment-check/gazebo-passive-angular/**"
+
+permissions:
+  contents: read
+
+jobs:
+  passive:
+    name: Native seven-link contact and closure
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    env:
+      ROS_DISTRO: jazzy
+      BENCH: tools/environment-check/gazebo-passive-angular
+      RUN_KEY: ${{ github.run_id }}-${{ github.run_attempt }}
+      OUTDIR: .local/simulation/public-passive-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Check out the exact push, without saved credentials
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Confirm a clean public checkout and fresh evidence destination
+        run: |
+          set -euo pipefail
+          jq -e '.repository.full_name == "anmh1205/duk" and .repository.private == false' "$GITHUB_EVENT_PATH" >/dev/null
+          test "$GITHUB_REF" = refs/heads/ci/duk-r42-public-smoke
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test ! -e data/cad
+          test ! -L data/cad
+          test ! -e .local
+          test ! -L .local
+          printf 'Public synthetic checkout: %s, run/attempt: %s\n' "$GITHUB_SHA" "$RUN_KEY"
+          printf 'DEV_UID=%s\nDEV_GID=%s\n' "$(id -u)" "$(id -g)" >> "$GITHUB_ENV"
+
+      - name: Start the headless Jazzy simulation image
+        id: image
+        run: |
+          set -euo pipefail
+          python3 tools/dev/duk-dev.py configure --preset headless
+          python3 tools/dev/duk-dev.py up
+
+      - name: Run the offline fixture, scorer and runner tests
+        run: |
+          set -euo pipefail
+          docker compose -f compose.yaml -f environment/compose/simulation.yaml \
+            -f .local/simulation/compose.json exec -T -e BENCH dev bash -lc '
+              set -eo pipefail
+              source /opt/ros/jazzy/setup.bash
+              test "$ROS_DISTRO" = jazzy
+              version="$(gz sim --version)"
+              printf "%s\n" "$version"
+              grep -Eiq "(^|[[:space:]])version[[:space:]]+8[.]15[.]0([[:space:]]|$)" <<< "$version"
+              # These are optional for a local pytest run, not optional in CI.
+              python -c "import gz.msgs10.contacts_pb2, gz.msgs10.pose_v_pb2, gz.transport13"
+              python -m pytest -q "$BENCH"
+            '
+
+      - name: Confirm the run-specific output is absent after setup and tests
+        id: fresh
+        run: |
+          set -euo pipefail
+          test "$(realpath -e .local/simulation)" = "$GITHUB_WORKSPACE/.local/simulation"
+          test "$OUTDIR" = ".local/simulation/public-passive-$RUN_KEY"
+          test ! -e "$OUTDIR"
+          test ! -L "$OUTDIR"
+
+      - name: Build the observer and capture the native matrix
+        id: capture
+        run: |
+          set -euo pipefail
+          docker compose -f compose.yaml -f environment/compose/simulation.yaml \
+            -f .local/simulation/compose.json exec -T -e BENCH -e OUTDIR \
+            -e RUN_KEY -e GITHUB_SHA dev bash -lc '
+              set -eo pipefail
+              source /opt/ros/jazzy/setup.bash
+              python "$BENCH/run_passive.py" --run "$OUTDIR" \
+                --run-key "$RUN_KEY" --revision "$GITHUB_SHA"
+            '
+
+      - name: Stage only the two named public outputs and their byte digests
+        id: evidence
+        if: ${{ !cancelled() && steps.fresh.outcome == 'success' && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure') }}
+        run: |
+          set -euo pipefail
+          # Do not upload the working directory, server homes, cache or ambient logs.
+          stage="$RUNNER_TEMP/public-passive-evidence-$RUN_KEY"
+          mkdir "$stage"
+          if test -e "$OUTDIR"; then
+            test "$(realpath -e "$OUTDIR")" = "$GITHUB_WORKSPACE/$OUTDIR"
+            for filename in public-passive.json public-passive-raw.json.gz; do
+              src="$OUTDIR/$filename"
+              if test -L "$src"; then echo "Symlink is not evidence: $filename" >&2; exit 1; fi
+              if test -e "$src"; then
+                test -f "$src" && test -s "$src" && test "$(stat -c %h "$src")" = 1 || {
+                  echo "Expected a nonempty, unlinked regular file: $filename" >&2; exit 1;
+                }
+                # Match the runner's bounded reads; do not copy unbounded failure logs.
+                bytes=$(stat -c %s "$src")
+                limit=$(( 12 * 1024 * 1024 ))
+                if test "$filename" = public-passive-raw.json.gz; then limit=$(( 64 * 1024 * 1024 )); fi
+                test "$bytes" -le "$limit"
+                install -m 0444 "$src" "$stage/$filename"
+              fi
+            done
+          fi
+          cd "$stage"
+          files=()
+          for f in public-passive.json public-passive-raw.json.gz; do
+            if test -f "$f"; then files+=("$f"); fi
+          done
+          if (( ${#files[@]} == 0 )); then
+            echo 'No captured bytes; no evidence artifact is available.' >&2; exit 1
+          fi
+          sha256sum "${files[@]}" | tee SHA256SUMS
+          sha256sum --strict --check SHA256SUMS
+          printf 'dir=%s\n' "$stage" >> "$GITHUB_OUTPUT"
+
+      - name: Replay the source archive on this checkout, including a rejected trial
+        id: replay
+        if: ${{ !cancelled() && steps.evidence.outcome == 'success' }}
+        env:
+          CAPTURE: ${{ steps.capture.outcome }}
+          VERIFIED_STAGE: ${{ steps.evidence.outputs.dir }}
+        run: |
+          set -euo pipefail
+          cd "$VERIFIED_STAGE"
+          test -s public-passive-raw.json.gz && test -s public-passive.json || {
+            echo 'Cannot replay: capture did not produce both evidence files.' >&2; exit 1;
+          }
+          sha256sum --strict --check SHA256SUMS
+          EXPECTED=reject; if test "$CAPTURE" = success; then EXPECTED=pass; fi
+          export EXPECTED
+          # Replay the exact immutable snapshot that will be uploaded. Never
+          # switch back to the mounted live outputs after checking the snapshot.
+          tar -cf - public-passive.json public-passive-raw.json.gz SHA256SUMS | (
+            cd "$GITHUB_WORKSPACE"
+            docker compose -f compose.yaml -f environment/compose/simulation.yaml \
+              -f .local/simulation/compose.json exec -T -e BENCH -e RUN_KEY \
+              -e GITHUB_SHA -e EXPECTED dev bash -lc '
+                set -eo pipefail
+                source /opt/ros/jazzy/setup.bash
+                replay_root="$(mktemp -d)"
+                cleanup() { rm -rf -- "$replay_root"; }
+                trap cleanup EXIT
+                replay="$replay_root/public-passive-$RUN_KEY"
+                mkdir "$replay"
+                tar -xf - -C "$replay"
+                (cd "$replay" && sha256sum --strict --check SHA256SUMS)
+                python "$BENCH/run_passive.py" --verify "$replay" \
+                  --run-key "$RUN_KEY" --revision "$GITHUB_SHA" --expected "$EXPECTED"
+              '
+          )
+
+      - name: Upload available evidence even if the measurement or replay failed
+        if: ${{ !cancelled() && steps.evidence.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: public-passive-angular-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            ${{ steps.evidence.outputs.dir }}/public-passive.json
+            ${{ steps.evidence.outputs.dir }}/public-passive-raw.json.gz
+            ${{ steps.evidence.outputs.dir }}/SHA256SUMS
+
+      - name: State what this attempt established
+        if: ${{ !cancelled() }}
+        env:
+          CAPTURE: ${{ steps.capture.outcome }}
+          REPLAY: ${{ steps.replay.outcome }}
+        run: |
+          printf 'Checkout `%s`, attempt `%s`: native capture **%s**, archive replay **%s**.\n\n' \
+            "$GITHUB_SHA" "$RUN_KEY" "$CAPTURE" "$REPLAY" >> "$GITHUB_STEP_SUMMARY"
+          echo 'A replayed rejection or an uploaded diagnostic is not a pass. Synthetic fixture only.' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Stop the CI simulation environment
+        if: ${{ always() && (steps.image.outcome == 'success' || steps.image.outcome == 'failure') }}
+        run: python3 tools/dev/duk-dev.py down
