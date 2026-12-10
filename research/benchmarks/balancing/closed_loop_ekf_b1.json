@@ -1,0 +1,300 @@
+{
+  "schema_version": 1,
+  "status": "synthetic_research_only",
+  "research_question": "Under fixed synthetic LQR gains and initial conditions, how does lean recovery differ under truth feedback vs EKF, including one-sided friction loss and a four-tick encoder dropout? Compare with the matched truth-feedback low-friction control. No sensor or hardware validation.",
+  "baseline": {
+    "schema_version": 1,
+    "model": "duk",
+    "formulation": "reduced",
+    "parameter_path": "../../experiments/duk-v3/synthetic.json",
+    "geometry_path": "../../../robot/config/physical/duk_leg_geometry.json",
+    "terrain": {
+      "name": "flat",
+      "z0": 0
+    },
+    "initial_state": {
+      "name": "stance",
+      "hip_angle": 1.6580627893946132,
+      "lean": 0.1,
+      "preload": true
+    },
+    "contact": {
+      "name": "compliant",
+      "stiffness": 22000.0,
+      "damping": 55.0,
+      "slip_scale": 0.035
+    },
+    "friction": [
+      0.65,
+      0.65
+    ],
+    "integrator": {
+      "name": "euler",
+      "substeps": 4
+    },
+    "control_period": 0.005,
+    "controller": {
+      "name": "balance_lqr",
+      "settings": {
+        "hip_reference": 1.6580627893946132,
+        "hip_kp": 38.0,
+        "hip_kd": 1.0,
+        "torque_limits": [
+          6.0,
+          6.0,
+          1.5,
+          1.5
+        ],
+        "state_scales": [
+          0.2,
+          0.5,
+          0.05235987756,
+          0.5235987756
+        ],
+        "effort_scale": 1.5,
+        "hold_position": true,
+        "schedule_angles": [
+          1.5707963267948966,
+          1.6580627893946132,
+          1.7453292519943295
+        ]
+      }
+    },
+    "estimator": {
+      "name": "none"
+    },
+    "sensors": {
+      "name": "truth"
+    },
+    "duration": 0.9,
+    "stop_conditions": [
+      {
+        "name": "lean",
+        "threshold": 0.4886921905584123
+      }
+    ],
+    "schedule": []
+  },
+  "metrics": [
+    "settling_time",
+    "final_lean",
+    "peak_lean",
+    "peak_roll",
+    "effort_rms",
+    "effort_peak",
+    "saturation_time",
+    "velocity_rmse",
+    "orientation_rmse",
+    "peak_slip",
+    "dropout_ticks"
+  ],
+  "metric_settings": {
+    "lean_threshold": 0.03490658503988659
+  },
+  "acceptance": {
+    "settling_time": {
+      "max": 0.85
+    },
+    "final_lean": {
+      "max": 0.03490658503988659
+    }
+  },
+  "seeds": [
+    63,
+    64,
+    24
+  ],
+  "variants": [
+    {
+      "name": "truth_low_mu",
+      "overrides": {
+        "schedule": [
+          {
+            "time": 0.2,
+            "field": "plant.friction",
+            "value": [
+              0.08,
+              0.65
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "ekf_nominal",
+      "overrides": {
+        "estimator": {
+          "name": "ekf",
+          "sample_initial_error": false,
+          "settings": {
+            "initial_orientation": [
+              0,
+              0.15596709157140773,
+              0
+            ],
+            "initial_gyro_bias": [
+              0,
+              0,
+              0
+            ],
+            "initial_acceleration_bias": [
+              0,
+              0,
+              0
+            ],
+            "initial_std": [
+              0.02,
+              0.02,
+              0.02,
+              0.04,
+              0.04,
+              0.04,
+              0.02,
+              0.02,
+              0.02,
+              0.08,
+              0.08,
+              0.08
+            ],
+            "gyro_noise": 8e-05,
+            "acceleration_noise": 0.0025,
+            "gyro_bias_walk": 0.0001,
+            "acceleration_bias_walk": 0.001,
+            "contact_gyro_noise": 0.0008,
+            "wheel_noise": 0.003,
+            "slip_threshold": 0.028,
+            "dropout_noise_factor": 5,
+            "use_height": true
+          }
+        },
+        "sensors": {
+          "name": "synthetic",
+          "settings": {
+            "imu": {
+              "acceleration_noise": 0.025,
+              "gyro_noise": 0.0008,
+              "gyro_bias": [
+                0,
+                0.01,
+                0
+              ],
+              "acceleration_bias": [
+                0,
+                0,
+                0.025
+              ]
+            },
+            "encoders": {
+              "velocity_noise": 0.008,
+              "position_noise": 0,
+              "position_bias": 0,
+              "velocity_bias": 0
+            },
+            "contact_force_threshold": 2.0
+          }
+        }
+      }
+    },
+    {
+      "name": "ekf_low_mu_dropout",
+      "overrides": {
+        "estimator": {
+          "name": "ekf",
+          "sample_initial_error": false,
+          "settings": {
+            "initial_orientation": [
+              0,
+              0.15596709157140773,
+              0
+            ],
+            "initial_gyro_bias": [
+              0,
+              0,
+              0
+            ],
+            "initial_acceleration_bias": [
+              0,
+              0,
+              0
+            ],
+            "initial_std": [
+              0.02,
+              0.02,
+              0.02,
+              0.04,
+              0.04,
+              0.04,
+              0.02,
+              0.02,
+              0.02,
+              0.08,
+              0.08,
+              0.08
+            ],
+            "gyro_noise": 8e-05,
+            "acceleration_noise": 0.0025,
+            "gyro_bias_walk": 0.0001,
+            "acceleration_bias_walk": 0.001,
+            "contact_gyro_noise": 0.0008,
+            "wheel_noise": 0.003,
+            "slip_threshold": 0.028,
+            "dropout_noise_factor": 5,
+            "use_height": true
+          }
+        },
+        "sensors": {
+          "name": "synthetic",
+          "settings": {
+            "imu": {
+              "acceleration_noise": 0.025,
+              "gyro_noise": 0.0008,
+              "gyro_bias": [
+                0,
+                0.01,
+                0
+              ],
+              "acceleration_bias": [
+                0,
+                0,
+                0.025
+              ]
+            },
+            "encoders": {
+              "velocity_noise": 0.008,
+              "position_noise": 0,
+              "position_bias": 0,
+              "velocity_bias": 0
+            },
+            "contact_force_threshold": 2.0
+          }
+        },
+        "schedule": [
+          {
+            "time": 0.2,
+            "field": "plant.friction",
+            "value": [
+              0.08,
+              0.65
+            ]
+          },
+          {
+            "time": 0.3,
+            "field": "sensors.encoder_dropout",
+            "value": true
+          },
+          {
+            "time": 0.32,
+            "field": "sensors.encoder_dropout",
+            "value": false
+          }
+        ]
+      },
+      "acceptance": {
+        "dropout_ticks": {
+          "min": 4,
+          "max": 4
+        }
+      }
+    }
+  ]
+}

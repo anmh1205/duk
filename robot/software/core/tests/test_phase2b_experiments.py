@@ -18,7 +18,16 @@ _AGREEMENT = _ROOT / "dynamics/formulation_agreement.json"
 
 def test_all_benchmarks_validate_with_registered_metrics():
     files = sorted(_ROOT.glob("*/*.json"))
-    assert len(files) == 7
+    assert {p.relative_to(_ROOT).as_posix() for p in files} == {
+        "balancing/closed_loop_ekf_b1.json",
+        "balancing/lean_recovery_lqr_vs_wbc.json",
+        "balancing/whole_body_priority.json",
+        "contact/drop_touchdown.json",
+        "contact/rolling_refinement.json",
+        "dynamics/formulation_agreement.json",
+        "dynamics/free_flight_conservation.json",
+        "estimation/slip_and_dropout.json",
+    }
     registry = benchmark_registry()
     for path in files:
         spec = load_spec(path)
