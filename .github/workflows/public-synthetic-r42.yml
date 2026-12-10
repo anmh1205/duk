@@ -186,6 +186,26 @@ jobs:
             printf '~~~\n'
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
+      - name: Match dynamic Jazzy TF and clock with native Harmonic source ticks
+        id: native_ros_bridge
+        if: ${{ !cancelled() && steps.native_floating_loop.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          docker compose -f compose.yaml -f environment/compose/simulation.yaml \
+            -f .local/simulation/compose.json exec -T dev bash -lc '
+              set -eo pipefail
+              source /opt/ros/jazzy/setup.bash
+              python -m pytest -q tools/validation/test_smoke_public_dynamic_ros.py
+              python tools/environment-check/smoke-public-dynamic-ros.py \
+                --out .local/simulation/public-dynamic-ros.json
+            '
+          {
+            printf '### Bridged dynamic state on a public four-bar only\n\n'
+            printf 'Exact checkout: `%s`\n\n~~~json\n' "$GITHUB_SHA"
+            cat .local/simulation/public-dynamic-ros.json
+            printf '~~~\n'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Check native centroidal momentum on the same public floating loop
         id: native_momentum
         if: ${{ !cancelled() && steps.native_floating_loop.outcome == 'success' }}
@@ -280,12 +300,13 @@ jobs:
           CAMERA_STATUS: ${{ steps.camera.outcome }}
           LOOP_STATUS: ${{ steps.native_loop.outcome }}
           FLOATING_LOOP_STATUS: ${{ steps.native_floating_loop.outcome }}
+          DYNAMIC_ROS_STATUS: ${{ steps.native_ros_bridge.outcome }}
           MOMENTUM_STATUS: ${{ steps.native_momentum.outcome }}
           COLLISION_STATUS: ${{ steps.native_collision.outcome }}
           YAW_STATUS: ${{ steps.yaw.outcome }}
         run: |
-          printf 'Checkout `%s`: canonical **%s**; synthetic static **%s**; open-tree moving **%s**; exact-grid yaw **%s**; native anchored loop **%s**; native floating loop **%s**; native momentum **%s**; native public collision **%s**; camera **%s**. No private CAD acceptance attempted.\n' \
-            "$GITHUB_SHA" "$CANONICAL_STATUS" "$SYNTHETIC_STATUS" "$MOVING_STATUS" "$YAW_STATUS" "$LOOP_STATUS" "$FLOATING_LOOP_STATUS" "$MOMENTUM_STATUS" "$COLLISION_STATUS" "$CAMERA_STATUS" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Checkout `%s`: canonical **%s**; synthetic static **%s**; open-tree moving **%s**; exact-grid yaw **%s**; native anchored loop **%s**; native floating loop **%s**; dynamic ROS bridge **%s**; native momentum **%s**; native public collision **%s**; camera **%s**. No private CAD acceptance attempted.\n' \
+            "$GITHUB_SHA" "$CANONICAL_STATUS" "$SYNTHETIC_STATUS" "$MOVING_STATUS" "$YAW_STATUS" "$LOOP_STATUS" "$FLOATING_LOOP_STATUS" "$DYNAMIC_ROS_STATUS" "$MOMENTUM_STATUS" "$COLLISION_STATUS" "$CAMERA_STATUS" >> "$GITHUB_STEP_SUMMARY"
           cat /tmp/duk-preview.log 2>/dev/null || true
 
       - name: Stop the CI simulation environment
