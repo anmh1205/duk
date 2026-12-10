@@ -9,6 +9,9 @@ import argparse
 import hashlib
 import json
 import math
+import subprocess
+import sys
+import tempfile
 import time
 from collections import deque
 from datetime import datetime, timezone
@@ -22,6 +25,10 @@ MODEL = "duk_r42"
 REFERENCE = "/duk/r42/reference"
 GZ_CLOCK = f"/world/{WORLD}/clock"
 TOL = 1e-6
+SCENE_SERVICE = f"/world/{WORLD}/scene/info"
+SCENE_MAGIC = b"DUK-SCENE-1\x00"
+SCENE_MAX_BYTES = 8 * 1024 * 1024
+SCENE_UNAVAILABLE = 3
 
 
 def source_reference(cad):
@@ -224,10 +231,69 @@ def record_clock(buffer, peer, sec, nanosec):
     return reset
 
 
+def _scene_worker():
+    """One fixed read-only service request, WITHOUT any subscriber in this process."""
+    from gz.msgs10.empty_pb2 import Empty
+    from gz.msgs10.scene_pb2 import Scene
+    from gz.transport13 import Node
+
+    transport = Node()
+    ok, scene = transport.request(SCENE_SERVICE, Empty(), Empty, Scene, 2200)
+    if not ok:
+        return SCENE_UNAVAILABLE
+    raw = scene.SerializeToString()
+    if not 0 < len(raw) <= SCENE_MAX_BYTES:
+        raise ValueError("Empty or oversized Gazebo scene response")
+    # Frame the binary reply: library logs, truncation or extra bytes are not
+    # evidence. No scene is printed in the user's console or CI logs.
+    sys.stdout.buffer.write(SCENE_MAGIC + len(raw).to_bytes(4, "big") + raw)
+    sys.stdout.buffer.flush()
+    return 0
+
+
+def _isolated_scene(budget, scene_type):
+    """Return (Scene or None, status). Bound an unresponsive native request."""
+    if not math.isfinite(budget) or budget <= 0:
+        return None, "deadline"
+    with tempfile.TemporaryFile() as received:
+        try:
+            worker = subprocess.run(
+                [sys.executable, str(Path(__file__).resolve()), "--read-live-scene"],
+                stdin=subprocess.DEVNULL,
+                stdout=received,
+                timeout=min(4.0, budget),
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            # subprocess.run kills and reaps this child. The Gazebo server is
+            # independent; a wall timeout does not become any kind of pass.
+            return None, "helper wall timeout"
+        if worker.returncode == SCENE_UNAVAILABLE:
+            return None, "service not ready"
+        if worker.returncode != 0:
+            raise RuntimeError(
+                f"Isolated Gazebo scene helper exited {worker.returncode}"
+            )
+        received.seek(0)
+        header = received.read(len(SCENE_MAGIC) + 4)
+        n = int.from_bytes(header[len(SCENE_MAGIC) :], "big")
+        if (
+            len(header) != len(SCENE_MAGIC) + 4
+            or not header.startswith(SCENE_MAGIC)
+            or not 0 < n <= SCENE_MAX_BYTES
+        ):
+            raise ValueError("Invalid isolated Gazebo scene response header")
+        raw = received.read(n + 1)
+    if len(raw) != n:
+        raise ValueError("Incomplete or contaminated isolated Gazebo scene response")
+    scene = scene_type()
+    scene.ParseFromString(raw)
+    return scene, "received"
+
+
 def run(cad, timeout):
     import rclpy
     from gz.msgs10.clock_pb2 import Clock as GazeboClock
-    from gz.msgs10.empty_pb2 import Empty
     from gz.msgs10.scene_pb2 import Scene
     from gz.transport13 import Node as GazeboNode
     from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
@@ -298,6 +364,8 @@ def run(cad, timeout):
         if not transport.subscribe(GazeboClock, GZ_CLOCK, on_gazebo_time):
             raise RuntimeError(f"Could not subscribe to Gazebo clock {GZ_CLOCK}")
         matched_clocks = []
+        scene_status = "not attempted"
+        pending_scene = None
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             rclpy.spin_once(node, timeout_sec=0.1)
@@ -325,22 +393,46 @@ def run(cad, timeout):
                 generation = clock_generation
             if len(matched_clocks) < 2:
                 continue
-            service = f"/world/{WORLD}/scene/info"
-            ok, scene = transport.request(service, Empty(), Empty, Scene, 1000)
-            if not ok:
-                continue
-            error = check_scene(scene, meshes, xyz)
-            with clock_lock:
-                if generation != clock_generation:
-                    matched_clocks = []
+            # The direct clock subscriber must keep running through the scene
+            # check so a clock reset can invalidate it. Do not issue a blocking
+            # native service request from the Python process serving that callback.
+            if pending_scene is None:
+                scene, scene_status = _isolated_scene(
+                    deadline - time.monotonic(), Scene
+                )
+                if scene is None:
                     continue
+                error = check_scene(scene, meshes, xyz)
+                with clock_lock:
+                    if generation == clock_generation:
+                        # spin_once does not run while the child is queried.
+                        # Do not pass on an old ROS window: only accept clocks
+                        # newer than either stream at the end of the scene read.
+                        pending_scene = (
+                            generation,
+                            max(ros_clocks[-1], gz_clocks[-1]),
+                            error,
+                        )
+                        scene_status = "received; awaiting fresh matching clocks"
+                continue
+            scene_generation, cutoff, error = pending_scene
+            with clock_lock:
+                if scene_generation != clock_generation:
+                    pending_scene = None
+                    matched_clocks = []
+                    scene_status = "clock reset; scene discarded"
+                    continue
+                if matched_clocks[-2] <= cutoff:
+                    continue
+                if time.monotonic() >= deadline:
+                    break
             return {
                 "result": "pass",
                 "scope": "live ROS 2 + Gazebo static reference to the supplied source only",
                 "timestamp_utc": datetime.now(timezone.utc).isoformat(),
                 "model": MODEL,
                 "world": WORLD,
-                "scene_service": service,
+                "scene_service": SCENE_SERVICE,
                 "source_urdf_sha256": source_hash,
                 "clock_samples_ns": matched_clocks[-2:],
                 "gazebo_clock_topic": GZ_CLOCK,
@@ -350,11 +442,11 @@ def run(cad, timeout):
                 "position_tolerance_m": TOL,
             }
         raise RuntimeError(
-            f"Timed out waiting for live ROS/Gazebo evidence: advancing_clock={len(ros_clocks) >= 2}, matching_clock_samples={len(matched_clocks)}, CAD_description={received_urdf}, TF={len(verified_edges)}/{len(parents)}. Confirm matching ROS_DOMAIN_ID and GZ_PARTITION."
+            f"Timed out waiting for live ROS/Gazebo evidence: advancing_clock={len(ros_clocks) >= 2}, matching_clock_samples={len(matched_clocks)}, CAD_description={received_urdf}, TF={len(verified_edges)}/{len(parents)}, scene={scene_status}. Confirm matching ROS_DOMAIN_ID and GZ_PARTITION."
         )
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        rclpy.try_shutdown()
 
 
 def main():
@@ -382,4 +474,6 @@ def main():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--read-live-scene"]:
+        sys.exit(_scene_worker())
     main()

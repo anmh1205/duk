@@ -145,10 +145,13 @@ def test_success_is_scoped_and_bound_to_generated_source(monkeypatch):
     monkeypatch.setattr(smoke, "preflight", lambda: "8.10.2")
     expected = {}
 
-    def observer_stub(launch, verify, env, timeout, cancelled):
+    def observer_stub(launch, verify, env, timeout, cancelled, snapshot):
         cad = Path(verify[verify.index("--cad-dir") + 1])
         assert f"cad_dir:={cad}" in launch
         assert "gui:=false" in launch and "mode:=static" in launch
+        assert timeout == 90
+        assert float(verify[verify.index("--timeout") + 1]) == 85
+        assert snapshot() == "world_file_prepared=False, verifier_file_present=False"
         expected["source"] = hashlib.sha256(
             (cad / "fixture-tree.urdf").read_bytes()
         ).hexdigest()
@@ -157,7 +160,7 @@ def test_success_is_scoped_and_bound_to_generated_source(monkeypatch):
         )
 
     monkeypatch.setattr(smoke, "supervise", observer_stub)
-    result = smoke.run(1, lambda: False)
+    result = smoke.run(90, lambda: False)
     assert result["fixture_kind"] == "synthetic"
     assert result["private_r42_acceptance"] is False
     assert result["source_urdf_sha256"] == expected["source"]
@@ -167,7 +170,7 @@ def test_success_is_scoped_and_bound_to_generated_source(monkeypatch):
 def test_evidence_from_another_source_is_rejected(monkeypatch):
     monkeypatch.setattr(smoke, "preflight", lambda: "8.10.2")
 
-    def wrong_hash(launch, verify, env, timeout, cancelled):
+    def wrong_hash(launch, verify, env, timeout, cancelled, snapshot):
         Path(verify[verify.index("--out") + 1]).write_text(
             json.dumps({"result": "pass", "source_urdf_sha256": "0" * 64})
         )
@@ -175,3 +178,92 @@ def test_evidence_from_another_source_is_rejected(monkeypatch):
     monkeypatch.setattr(smoke, "supervise", wrong_hash)
     with pytest.raises(ValueError, match="does not match"):
         smoke.run(1, lambda: False)
+
+
+@pytest.mark.parametrize(("timeout", "expected"), [(0.1, 0.08), (20, 16), (90, 85)])
+def test_verifier_gets_a_positive_budget_inside_hard_deadline(timeout, expected):
+    assert smoke.verifier_budget(timeout) == pytest.approx(expected)
+    assert 0 < smoke.verifier_budget(timeout) < timeout
+
+
+def test_watchdog_prints_before_cleanup_and_never_treats_files_as_pass(
+    capsys, monkeypatch, tmp_path
+):
+    import contextlib
+    from types import SimpleNamespace
+
+    world = tmp_path / "world"
+    part = world / "r42-static-example"
+    part.mkdir(parents=True)
+    (part / "r42.world.sdf").write_text("prepared, not observed")
+    output = tmp_path / "unchecked-result"
+    output.write_text("not accepted")
+    order = []
+
+    @contextlib.contextmanager
+    def owned(cmd, *args, **kwargs):
+        try:
+            yield SimpleNamespace(poll=lambda: None)
+        finally:
+            order.append(f"cleanup {cmd}")
+
+    def snapshot():
+        order.append("snapshot")
+        return smoke.run_snapshot(world, output)
+
+    monkeypatch.setattr(smoke, "owned_process", owned)
+    ticks = iter([0.0, 4.0])
+    monkeypatch.setattr(smoke.time, "monotonic", lambda: next(ticks))
+    with pytest.raises(TimeoutError, match="no result accepted"):
+        smoke.supervise("launcher", "observer", {}, 4, lambda: False, snapshot)
+    assert order == ["snapshot", "cleanup observer", "cleanup launcher"]
+    message = capsys.readouterr().err
+    assert "Watchdog before cleanup" in message
+    assert "launch_exit=None, verifier_exit=None" in message
+    assert "world_file_prepared=True, verifier_file_present=True" in message
+
+
+def test_fixture_timeout_is_identified_before_starting_live_stack(monkeypatch):
+    monkeypatch.setattr(smoke, "preflight", lambda: "8.15.0")
+
+    def timeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired("fixture", kwargs["timeout"])
+
+    monkeypatch.setattr(smoke.subprocess, "run", timeout)
+    monkeypatch.setattr(
+        smoke, "supervise", lambda *a, **kw: pytest.fail("started stack")
+    )
+    with pytest.raises(
+        TimeoutError, match="initialization timed out; live stack not started"
+    ):
+        smoke.run(90, lambda: False)
+
+
+@pytest.mark.parametrize("timeout", [5e-324, 1e100])
+def test_unrepresentable_watchdog_reserve_cannot_arm_stack(timeout):
+    with pytest.raises(ValueError, match="distinct inner and outer"):
+        smoke.verifier_budget(timeout)
+
+
+def test_success_observed_after_deadline_is_rejected_even_when_snapshot_fails(
+    capsys, monkeypatch
+):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    @contextmanager
+    def owned(cmd, *args, **kwargs):
+        code = 0 if cmd == "observer" else None
+        yield SimpleNamespace(returncode=code, poll=lambda: code)
+
+    ticks = iter([0.0, 3.99, 4.01])
+    monkeypatch.setattr(smoke, "owned_process", owned)
+    monkeypatch.setattr(smoke.time, "monotonic", lambda: next(ticks))
+
+    def inaccessible():
+        raise PermissionError("/private/local/fixture")
+
+    with pytest.raises(TimeoutError, match="no result accepted"):
+        smoke.supervise("launcher", "observer", {}, 4, lambda: False, inaccessible)
+    err = capsys.readouterr().err
+    assert "file_snapshot_unavailable" in err and "/private" not in err

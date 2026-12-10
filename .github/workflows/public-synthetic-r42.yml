@@ -79,7 +79,8 @@ jobs:
               set -eo pipefail
               source /opt/ros/jazzy/setup.bash
               source /opt/duk-ros/install/setup.bash
-              python -m pytest -q tools/validation/test_generate_r42_smoke_fixture.py tools/validation/test_r42_smoke_runner.py
+              python -m pytest -q tools/validation/test_generate_r42_smoke_fixture.py \
+                tools/validation/test_r42_smoke_runner.py tools/validation/test_public_scene_transport.py
               python tools/environment-check/smoke-r42-synthetic.py --timeout 90 \
                 --out .local/simulation/r42-synthetic-only.json
             '

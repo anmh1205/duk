@@ -115,19 +115,52 @@ def owned_process(cmd, env, *, stdout):
             process.wait(timeout=3)
 
 
-def supervise(launch, verify, env, timeout, cancelled):
+def verifier_budget(timeout):
+    # The verifier starts its own timer *after* initialization. Leave room for
+    # startup and its error/cleanup path; a stalled native call still needs
+    # the independent hard wall-clock limit in supervise().
+    budget = timeout - min(5.0, timeout * 0.2)
+    if not 0 < budget < timeout:
+        raise ValueError("Timeout cannot represent distinct inner and outer deadlines")
+    return budget
+
+
+def run_snapshot(world, result):
+    # These are files in this invocation's fresh temporary directory. They
+    # distinguish launch preparation from later observation, not a live pass.
+    prepared = any(p.is_file() for p in world.glob("r42-static-*/r42.world.sdf"))
+    return f"world_file_prepared={prepared}, verifier_file_present={result.is_file()}"
+
+
+def supervise(launch, verify, env, timeout, cancelled, snapshot=None):
     deadline = time.monotonic() + timeout
     with (
         owned_process(launch, env, stdout=sys.stderr) as server,
         owned_process(verify, env, stdout=subprocess.DEVNULL) as verifier,
     ):
-        while True:
+
+        def check_window():
             if cancelled():
                 raise InterruptedError("Synthetic run cancelled")
-            if time.monotonic() >= deadline:
-                raise TimeoutError(
-                    "Synthetic integration timed out; no result accepted"
-                )
+            if time.monotonic() < deadline:
+                return
+            detail = (
+                f"hard watchdog after {timeout:g}s: launch_exit={server.poll()!r}, "
+                f"verifier_exit={verifier.poll()!r} (None=not exited)"
+            )
+            if snapshot is not None:
+                try:
+                    detail += f", {snapshot()}"
+                except OSError:
+                    # A missing/inaccessible diagnostic cannot replace the
+                    # actual timeout or expose an arbitrary local pathname.
+                    detail += ", file_snapshot_unavailable"
+            # Print before cleanup signals can create a misleading traceback.
+            print(f"Watchdog before cleanup: {detail}", file=sys.stderr, flush=True)
+            raise TimeoutError(f"{detail}; no result accepted")
+
+        while True:
+            check_window()
             if server.poll() is not None:
                 raise RuntimeError(
                     f"ROS launch exited early (code {server.returncode})"
@@ -139,6 +172,9 @@ def supervise(launch, verify, env, timeout, cancelled):
                     )
                 if server.poll() is not None:
                     raise RuntimeError("ROS launch exited before verification finished")
+                # Polls and process scheduling can cross the deadline before
+                # we observe successful completion, even after a timely loop entry.
+                check_window()
                 return
             time.sleep(0.05)
 
@@ -192,13 +228,18 @@ def run(timeout, cancelled):
         here = Path(tmp)
         cad = here / "synthetic-cad"
         env = smoke_env(here)
-        subprocess.run(
-            [sys.executable, str(GENERATOR), str(cad)],
-            env=env,
-            stdout=sys.stderr,
-            check=True,
-            timeout=15,
-        )
+        try:
+            subprocess.run(
+                [sys.executable, str(GENERATOR), str(cad)],
+                env=env,
+                stdout=sys.stderr,
+                check=True,
+                timeout=15,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise TimeoutError(
+                "Synthetic fixture initialization timed out; live stack not started"
+            ) from exc
         if not (cad / "SYNTHETIC_FIXTURE").is_file():
             raise ValueError("Missing synthetic source marker")
         source = hashlib.sha256((cad / "fixture-tree.urdf").read_bytes()).hexdigest()
@@ -222,13 +263,14 @@ def run(timeout, cancelled):
                 "--cad-dir",
                 str(cad),
                 "--timeout",
-                str(timeout),
+                str(verifier_budget(timeout)),
                 "--out",
                 str(raw),
             ],
             env,
             timeout,
             cancelled,
+            snapshot=lambda: run_snapshot(here / "world", raw),
         )
         evidence = json.loads(raw.read_text(encoding="utf-8"))
         check_evidence(evidence, source)
@@ -245,7 +287,10 @@ def run(timeout, cancelled):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--timeout", type=float, default=60, help="live stack timeout, seconds"
+        "--timeout",
+        type=float,
+        default=60,
+        help="hard wall-clock limit for live observation (excludes setup and process cleanup), seconds",
     )
     parser.add_argument(
         "--out", type=Path, help="fresh path for synthetic-only JSON on success"
