@@ -73,7 +73,7 @@ def world_bytes():
     return ET.tostring(root, encoding="utf-8", xml_declaration=True)
 
 
-def unpack(packet):
+def unpack(packet, *, world_frame=False):
     """Require all seven link frames in the same model parent and source epoch."""
     links, stamps = {}, set()
     for p in packet.pose:
@@ -97,7 +97,11 @@ def unpack(packet):
         raise ValueError("conflicting vector header")
     # All links share the same parent, so their relative geometry is independent
     # of the model's world pose. Do NOT interpret model-frame xyz as world xyz.
-    return stamp, {n: links[f"{MODEL}::{n}"] for n in NAMES}
+    relative = {n: links[f"{MODEL}::{n}"] for n in NAMES}
+    if world_frame:
+        p, r = links[MODEL]
+        return stamp, {n: (p + r.apply(q), r * s) for n, (q, s) in relative.items()}
+    return stamp, relative
 
 
 def metrics(samples, transitions):
@@ -177,7 +181,7 @@ def metrics(samples, transitions):
     }
 
 
-def observe(deadline):
+def observe(deadline, *, world_frame=False, end_ns=OPEN[-1], excitation=None):
     from gz.msgs10.empty_pb2 import Empty
     from gz.msgs10.pose_v_pb2 import Pose_V
     from gz.msgs10.stringmsg_pb2 import StringMsg
@@ -205,10 +209,10 @@ def observe(deadline):
                     # interpolate missing 10 ms observations. Validate the exact
                     # source header/parent of every retained measurement.
                     ns = _stamp_ns(msg.pose[0].header)
-                    if ns <= last_ns or ns % 1_000_000 or ns > OPEN[-1]:
+                    if ns <= last_ns or ns % 1_000_000 or ns > end_ns:
                         raise ValueError(f"unexpected source tick {ns} after {last_ns}")
                     if ns % TICK == 0 or ns <= 3_000_000:
-                        _, poses = unpack(msg)
+                        _, poses = unpack(msg, world_frame=world_frame)
                         if ns % TICK == 0:
                             samples[ns] = poses
                     last_ns = ns
@@ -224,6 +228,9 @@ def observe(deadline):
         ):
             raise RuntimeError("cannot subscribe to " + topic)
     pubs = {s: node.advertise("/loop/" + s, Empty) for s in ("attach", "detach")}
+
+    if excitation is not None:
+        pubs.update(excitation.advertise(node))
 
     def until(predicate, label):
         while True:
@@ -243,7 +250,9 @@ def observe(deadline):
                 or advertised[0].msg_type_name != cls.DESCRIPTOR.full_name
             ):
                 return False
-        return all(pub.has_connections() for pub in pubs.values())
+        return all(pub.has_connections() for pub in pubs.values()) and (
+            excitation is None or excitation.unique_source(node)
+        )
 
     until(advertised, "unique pose/state publishers and connected command subscribers")
 
@@ -285,12 +294,19 @@ def observe(deadline):
     # The startup attached event is not latched. Don't rely on receiving it:
     # actuate and verify both transitions at the start while movement is sub-mm.
     # One physics tick each also works on servers not updating while paused.
+    if excitation is not None:
+        excitation.command(pubs, 0.0)
     step(1, 1_000_000)
     transitions = [
         transition("detach", "detached", 1, 2_000_000),
         transition("attach", "attached", 1, 3_000_000),
     ]
     state_count = len(states)
+    if excitation is not None:
+        report = excitation.measure(step, pubs, samples, transitions)
+        if len(states) != state_count or not advertised() or errors:
+            raise ValueError("floating run: state, source or packet integrity changed")
+        return report
     step(197, CLOSED[-1])
     if len(states) != state_count:
         raise ValueError("unexpected state change while measuring closed phase")
@@ -307,7 +323,15 @@ def observe(deadline):
     return metrics(samples, transitions)
 
 
-def run(out, timeout=100):
+def run(
+    out,
+    timeout=100,
+    *,
+    build=world_bytes,
+    observer_script=__file__,
+    schema="duk.public.gazebo-four-bar.v1",
+    scope="public anchored upstream four-bar; not DUK CAD, floating base, contact or controller validation",
+):
     if not math.isfinite(timeout) or not 0 < timeout <= 300:
         raise ValueError("timeout must be finite and in (0,300]")
     if not out.parent.is_dir() or os.path.lexists(out):
@@ -326,7 +350,7 @@ def run(out, timeout=100):
         if len(installed) != 2 or installed[0] != "installed" or not installed[1]:
             raise ValueError("expected installed Jazzy gz-physics vendor")
         version["debian_packages"][physics_pkg] = installed[1]
-        sdf = world_bytes()
+        sdf = build()
         worldfile = tmp / "world.sdf"
         worldfile.write_bytes(sdf)
         result = tmp / "metrics.json"
@@ -336,7 +360,7 @@ def run(out, timeout=100):
             h.child(
                 [
                     sys.executable,
-                    str(Path(__file__).resolve()),
+                    str(Path(observer_script).resolve()),
                     "--observe",
                     str(result),
                     "--timeout",
@@ -355,10 +379,10 @@ def run(out, timeout=100):
             observed = json.loads(result.read_text())
             h.assert_running(server, "server", serverlog)
     report = dict(
-        schema="duk.public.gazebo-four-bar.v1",
+        schema=schema,
         world=WORLD,
         model=MODEL,
-        scope="public anchored upstream four-bar; not DUK CAD, floating base, contact or controller validation",
+        scope=scope,
         fixture_commit=UPSTREAM,
         upstream_sha256=HASHES,
         world_sdf_sha256=hashlib.sha256(sdf).hexdigest(),
@@ -376,8 +400,14 @@ def run(out, timeout=100):
         os.link(stream.name, out)
 
 
-def main():
-    p = argparse.ArgumentParser(description=__doc__)
+def main(
+    *,
+    run_fn=run,
+    observe_fn=observe,
+    description=__doc__,
+    success="Saved native public loop positive and detach control:",
+):
+    p = argparse.ArgumentParser(description=description)
     group = p.add_mutually_exclusive_group(required=True)
     group.add_argument("--out", type=Path)
     group.add_argument("--observe", type=Path, help=argparse.SUPPRESS)
@@ -393,12 +423,12 @@ def main():
             or not 0 < args.timeout <= 300
         ):
             p.error("observer needs the isolated run environment")
-        report = observe(time.monotonic() + args.timeout)
+        report = observe_fn(time.monotonic() + args.timeout)
         with args.observe.open("x") as stream:
             json.dump(report, stream, allow_nan=False)
     else:
-        run(args.out, args.timeout)
-        print("Saved native public loop positive and detach control:", args.out)
+        run_fn(args.out, args.timeout)
+        print(success, args.out)
 
 
 if __name__ == "__main__":
