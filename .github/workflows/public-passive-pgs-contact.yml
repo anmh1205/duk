@@ -1,0 +1,257 @@
+name: Public passive four-bar PGS contact candidate
+
+# A separate synthetic experiment, not a pull-request, deployment or hardware gate.
+on:
+  push:
+    branches: ["ci/duk-passive-pgs-contact"]
+
+permissions:
+  contents: read
+
+jobs:
+  passive:
+    name: Primary PGS candidate under unchanged contact and closure gates
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    env:
+      ROS_DISTRO: jazzy
+      BENCH: tools/environment-check/gazebo-passive-angular
+      BASE: a5d7cc02e36e2ac25430b139bee33608e8a7abfa
+      RUN_KEY: ${{ github.run_id }}-${{ github.run_attempt }}
+      OUTDIR: .local/simulation/public-passive-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Check out the exact push, without saved credentials
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify public-only scope against the original benchmark tree
+        id: scope
+        run: |
+          set -euo pipefail
+          jq -e '.repository.full_name == "anmh1205/duk" and .repository.private == false' "$GITHUB_EVENT_PATH" >/dev/null
+          test "$GITHUB_REF" = refs/heads/ci/duk-passive-pgs-contact
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git merge-base --is-ancestor "$BASE" "$GITHUB_SHA"
+          test "$(git rev-parse "$BASE^{tree}")" = d32849ccc1a30c7acd15b4408497ac22cc3e33c0
+          python3 - <<'PY_SCOPE'
+          import os, subprocess
+          def git(*args):
+              return subprocess.check_output(("git", *args))
+          env = os.environ
+          base, head, bench = (env[k] for k in ("BASE", "GITHUB_SHA", "BENCH"))
+          # check_output propagates a failed status process, even with no stdout.
+          if git("status", "--porcelain", "-z", "--untracked-files=all"):
+              raise SystemExit("candidate checkout differs from the pushed commit")
+          if git("ls-files", "--others", "-z"):
+              raise SystemExit("untracked inputs (including ignored files) are not allowed")
+          expected = {f"{bench}/{n}".encode(): b"M" for n in
+                      ("fixtures.py", "test_fixtures.py", "run_passive.py", "test_run_passive.py")}
+          expected.update({f"{bench}/PGS-CANDIDATE.md".encode(): b"A",
+                           b".github/workflows/public-passive-pgs-contact.yml": b"A"})
+          def diff(old, new):
+              return git("diff", "--raw", "--no-abbrev", "--no-renames", "-z", old, new, "--").split(b"\0")
+          def changes(old, new):
+              entries = diff(old, new)
+              if entries[-1] or len(entries) % 2 != 1:
+                  raise SystemExit("bad NUL-delimited Git diff")
+              found = {}
+              for header, path in zip(entries[:-1:2], entries[1:-1:2]):
+                  before, after, _, _, op = header.split()
+                  if (path not in expected or path in found or after != b"100644"
+                          or (before, op) not in ((b":000000", b"A"), (b":100644", b"M"))):
+                      raise SystemExit("unexpected candidate path, operation or mode")
+                  found[path] = op
+              return found
+          if changes(base, head) != expected:
+              raise SystemExit("expected four regular-file edits and two regular-file additions")
+          # Also reject out-of-scope additions/reverts hidden in the branch history.
+          for line in git("rev-list", "--parents", f"{base}..{head}").splitlines():
+              parents = line.decode("ascii").split()
+              if len(parents) != 2:
+                  raise SystemExit("candidate commits must have exactly one parent")
+              changes(parents[1], parents[0])
+          PY_SCOPE
+          test ! -e data/cad
+          test ! -L data/cad
+          test ! -e .local
+          test ! -L .local
+          printf 'Public synthetic checkout: %s, run/attempt: %s\n' "$GITHUB_SHA" "$RUN_KEY"
+          printf 'DEV_UID=%s\nDEV_GID=%s\n' "$(id -u)" "$(id -g)" >> "$GITHUB_ENV"
+
+      - name: Start the same headless Jazzy image and record its actual local image ID
+        id: image
+        run: |
+          set -euo pipefail
+          python3 tools/dev/duk-dev.py configure --preset headless
+          python3 tools/dev/duk-dev.py up
+          cid=$(docker compose -f compose.yaml -f environment/compose/simulation.yaml -f .local/simulation/compose.json ps -q dev)
+          [[ "$cid" =~ ^[0-9a-f]{12,64}$ ]]
+          record=$(docker inspect --type container --format '{{.Id}} {{.Image}} {{.State.Running}}' "$cid")
+          read -r full img running <<< "$record"
+          [[ "$full" =~ ^[0-9a-f]{64}$ && "$full" == "$cid"* ]]
+          [[ "$img" =~ ^sha256:[0-9a-f]{64}$ && "$running" = true ]]
+          printf 'NATIVE_IMAGE_ID=%s\nNATIVE_CONTAINER_ID=%s\n' "$img" "$full" >> "$GITHUB_ENV"
+
+      - name: Run the offline fixture, scorer and runner tests
+        run: |
+          set -euo pipefail
+          docker exec -i -e BENCH "$NATIVE_CONTAINER_ID" bash -lc '
+              set -eo pipefail
+              source /opt/ros/jazzy/setup.bash
+              test "$ROS_DISTRO" = jazzy
+              version="$(gz sim --version)"
+              printf "%s\n" "$version"
+              grep -Eiq "(^|[[:space:]])version[[:space:]]+8[.]15[.]0([[:space:]]|$)" <<< "$version"
+              # These are optional for a local pytest run, not optional in CI.
+              python -c "import gz.msgs10.contacts_pb2, gz.msgs10.pose_v_pb2, gz.transport13"
+              python -m pytest -q "$BENCH"
+            '
+
+      - name: Confirm the run-specific output is absent after setup and tests
+        id: fresh
+        run: |
+          set -euo pipefail
+          [[ "$RUN_KEY" =~ ^[1-9][0-9]*-[1-9][0-9]*$ ]]
+          test "$(realpath -e .local/simulation)" = "$GITHUB_WORKSPACE/.local/simulation"
+          test "$OUTDIR" = ".local/simulation/public-passive-$RUN_KEY"
+          test ! -e "$OUTDIR"
+          test ! -L "$OUTDIR"
+
+      - name: Build the observer and capture the native matrix
+        id: capture
+        run: |
+          set -euo pipefail
+          docker exec -i -e BENCH -e OUTDIR -e RUN_KEY -e GITHUB_SHA "$NATIVE_CONTAINER_ID" bash -lc '
+              set -eo pipefail
+              source /opt/ros/jazzy/setup.bash
+              python "$BENCH/run_passive.py" --run "$OUTDIR" \
+                --run-key "$RUN_KEY" --revision "$GITHUB_SHA"
+            '
+
+      - name: Snapshot only bounded public evidence files; digest the exact bytes
+        id: evidence
+        if: ${{ !cancelled() && steps.fresh.outcome == 'success' && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure') }}
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/public-passive-pgs-evidence-$RUN_KEY"
+          mkdir -m 0700 "$stage"
+          export STAGE="$stage"
+          python3 - <<'PY_SNAPSHOT'
+          import hashlib, os, stat
+          from pathlib import Path
+          e = os.environ
+          flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+          root = os.open(e["GITHUB_WORKSPACE"], flags)
+          for name in Path(e["OUTDIR"]).parts:
+              child = os.open(name, flags, dir_fd=root)
+              os.close(root)
+              root = child
+          stage = Path(e["STAGE"])
+          index = []
+          for name, cap in (("public-passive.json", 12 << 20), ("public-passive-raw.json.gz", 64 << 20)):
+              try:
+                  fd = os.open(name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=root)
+              except FileNotFoundError:
+                  continue  # a partial failure may still have useful public evidence
+              try:
+                  before = os.fstat(fd)
+                  if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or not 0 < before.st_size <= cap):
+                      raise ValueError("unsafe file or size: " + name)
+                  with os.fdopen(fd, "rb", closefd=False) as stream:
+                      data = stream.read(before.st_size + 1)
+                  after = os.fstat(fd)
+                  if (len(data), after.st_mtime_ns, after.st_ctime_ns) != (before.st_size, before.st_mtime_ns, before.st_ctime_ns):
+                      raise ValueError("changed during snapshot: " + name)
+              finally:
+                  os.close(fd)
+              with (stage / name).open("xb") as f:
+                  f.write(data)
+              (stage / name).chmod(0o444)
+              index.append(hashlib.sha256(data).hexdigest() + "  " + name)
+          os.close(root)
+          if not index:
+              raise ValueError("no captured bytes; no evidence artifact is available")
+          manifest = stage / "SHA256SUMS"
+          manifest.write_text("\n".join(index) + "\n", encoding="ascii")
+          manifest.chmod(0o444)
+          PY_SNAPSHOT
+          (cd "$stage" && sha256sum --strict --check SHA256SUMS)
+          printf 'dir=%s\n' "$stage" >> "$GITHUB_OUTPUT"
+
+      - name: Replay the source archive on this checkout, including a rejected trial
+        id: replay
+        if: ${{ !cancelled() && steps.evidence.outcome == 'success' }}
+        env:
+          CAPTURE: ${{ steps.capture.outcome }}
+          VERIFIED_STAGE: ${{ steps.evidence.outputs.dir }}
+        run: |
+          set -euo pipefail
+          cd "$VERIFIED_STAGE"
+          test -s public-passive-raw.json.gz && test -s public-passive.json || {
+            echo 'Cannot replay: capture did not produce both evidence files.' >&2; exit 1;
+          }
+          sha256sum --strict --check SHA256SUMS
+          case "$CAPTURE" in
+            success) EXPECTED=pass ;;
+            failure) EXPECTED=reject ;;
+            *) echo "No completed capture process to replay: $CAPTURE" >&2; exit 1 ;;
+          esac
+          export EXPECTED
+          # Replay the exact immutable snapshot that will be uploaded. Never
+          # switch back to the mounted live outputs after checking the snapshot.
+          tar -cf - public-passive.json public-passive-raw.json.gz SHA256SUMS | (
+            cd "$GITHUB_WORKSPACE"
+            docker exec -i -e BENCH -e RUN_KEY -e GITHUB_SHA -e EXPECTED "$NATIVE_CONTAINER_ID" bash -lc '
+                set -eo pipefail
+                source /opt/ros/jazzy/setup.bash
+                replay_root="$(mktemp -d)"
+                cleanup() { rm -rf -- "$replay_root"; }
+                trap cleanup EXIT
+                replay="$replay_root/public-passive-$RUN_KEY"
+                mkdir "$replay"
+                tar -xf - -C "$replay"
+                (cd "$replay" && sha256sum --strict --check SHA256SUMS)
+                python "$BENCH/run_passive.py" --verify "$replay" \
+                  --run-key "$RUN_KEY" --revision "$GITHUB_SHA" --expected "$EXPECTED"
+              '
+          )
+
+      - name: Upload available evidence even if the measurement or replay failed
+        if: ${{ !cancelled() && steps.evidence.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: public-passive-pgs-contact-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            ${{ steps.evidence.outputs.dir }}/public-passive.json
+            ${{ steps.evidence.outputs.dir }}/public-passive-raw.json.gz
+            ${{ steps.evidence.outputs.dir }}/SHA256SUMS
+
+      - name: Distinguish public candidate acceptance from the original rejection
+        if: ${{ !cancelled() }}
+        env:
+          CAPTURE: ${{ steps.capture.outcome }}
+          EVIDENCE: ${{ steps.evidence.outcome }}
+          REPLAY: ${{ steps.replay.outcome }}
+          VERIFIED_STAGE: ${{ steps.evidence.outputs.dir }}
+        run: |
+          set -euo pipefail
+          {
+            printf 'Public primary-PGS candidate, checkout `%s` (base `%s`), run/attempt `%s`.\n\n' \
+              "$GITHUB_SHA" "$BASE" "$RUN_KEY"
+            printf 'Capture: **%s**; snapshot: **%s**; replay: **%s**. Container: `%s`; local image ID: `%s`.\n\n' \
+              "$CAPTURE" "$EVIDENCE" "$REPLAY" "${NATIVE_CONTAINER_ID:-not started}" "${NATIVE_IMAGE_ID:-not observed}"
+            if test "$EVIDENCE" = success; then
+              (cd "$VERIFIED_STAGE" && sha256sum --strict --check SHA256SUMS >/dev/null && \
+                printf '\n```text\n' && cat SHA256SUMS && printf '```\n\n')
+            fi
+            echo 'Only successful capture **and** replay support the candidate on this public fixture. A replayed rejection remains rejected. A setup, transport or process error is not proof of a mechanical defect. The original primary-Dantzig rejection is unchanged; these records do not identify the per-step DART solver/fallback, qualify the ROS bridge or validate rolling, private R42 or hardware.'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Stop the CI simulation environment
+        if: ${{ always() && (steps.image.outcome == 'success' || steps.image.outcome == 'failure') }}
+        run: python3 tools/dev/duk-dev.py down

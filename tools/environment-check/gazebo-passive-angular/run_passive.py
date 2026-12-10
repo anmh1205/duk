@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Capture a public-only passive/rigid Gazebo matrix; regrade its native artifacts."""
+"""Capture the public passive/rigid PGS candidate and replay its native artifacts."""
 
 import argparse
 import base64
@@ -11,6 +11,7 @@ import math
 import os
 import re
 import resource
+import signal
 import stat
 import subprocess
 import sys
@@ -54,8 +55,8 @@ MIB = 1 << 20
 MAX_LOG, MAX_RECORD, MAX_WIRE = 12 * MIB, 96 * 1024, 65536
 MAX_RAW, MAX_GZ = 256 * MIB, 64 * MIB
 ERRORS = imp.ERRORS + (ImportError, IndexError, UnicodeError, ArithmeticError)
-SCHEMA = "duk.public.passive-angular.v2"
-RAW_SCHEMA = "duk.public.passive-angular.raw.v2"
+SCHEMA = "duk.public.passive-angular.pgs.v1"
+RAW_SCHEMA = "duk.public.passive-angular.pgs.raw.v1"
 SOURCES = (
     "run_passive.py",
     "PassiveAngularObserver.cc",
@@ -136,15 +137,72 @@ def rows_from(log, case):
     return out
 
 
-def engine(log):
-    clean = re.sub(r"\x1b\[[0-9;]*m", "", log)
-    versions = re.findall(r"Gazebo Sim Server v(\S+)\s*$", clean, re.M)
-    need(versions == ["8.15.0"], "not one Gazebo Sim 8.15.0 server")
+def physics_startup(log, ledger):
+    """Stock startup readback only: not per-step solver/fallback telemetry."""
     need(
-        clean.count("Loaded system [duk::PassiveAngularObserver] for entity [") == 1,
-        "native observer not loaded exactly once",
+        ledger["requested_primary_solver"] == "pgs"
+        and ledger["requested_collision_detector"] == "ode",
+        "fixture does not declare the PGS/ODE candidate",
     )
-    return imp.engine_path(log)
+    need(type(log) is str and len(log.encode()) <= MAX_LOG, "invalid server log")
+    clean = re.sub(r"\x1b\[[0-9;]*m", "", log)
+    first_tick = re.search("^" + re.escape(MARK), clean, re.M)
+    before = first_tick.start() if first_tick else len(clean)
+
+    def single(pattern, description):
+        hits = re.finditer("^" + pattern + "$", clean, re.M)
+        hit = next(hits, None)
+        need(
+            hit is not None and hit.end() <= before and next(hits, None) is None,
+            f"missing, repeated or late {description} startup line",
+        )
+        return hit
+
+    sim = single(r"\[Msg\] Gazebo Sim Server v([^\n]*)", "Gazebo server")[1]
+    need(sim == "8.15.0", "unexpected Gazebo Sim version")
+    plugin = imp.engine_path(log)
+    load = single(r"\[Dbg\] \[Physics\.cc:\d+\] Loaded (.*)", "physics engine")
+    need(
+        load[1] == f"[{imp.CLASS}] from library [{plugin}]",
+        "wrong physics engine startup record",
+    )
+    single(
+        r"\[Dbg\] \[SystemManager\.cc:\d+\] Loaded system "
+        r"\[duk::PassiveAngularObserver\] for entity \[\d+\]",
+        "public native observer",
+    )
+    result = {}
+    for key, name, label in (
+        ("collision_detector", "ode", "collision detector"),
+        ("primary_solver", "PgsBoxedLcpSolver", "solver"),
+    ):
+        # Count every stock selection matching this role, including conflicting
+        # selections later in the log. Only strip SGR; raw log is preserved.
+        row = single(r"\[Msg\] Using \[[^\]\n]*\] " + label + r"[^\n]*", label)[0]
+        expected = f"[Msg] Using [{name}] {label}" + ("." if label == "solver" else "")
+        need(row == expected, "wrong stock " + label + " selection")
+        result["observed_" + key] = name
+        result["requested_" + key] = ledger["requested_" + key]
+    return {
+        "gazebo_sim": sim,
+        "class": imp.CLASS,
+        "loaded_plugin": plugin,
+        **result,
+    }
+
+
+def clean_process(proc):
+    need(
+        isinstance(proc, dict)
+        and set(proc)
+        == {"server_before_stop", "server_after_stop", "controller_status"}
+        and proc["server_before_stop"] is None
+        and type(proc.get("server_after_stop")) is int
+        and proc["server_after_stop"] in (0, -signal.SIGINT, 128 + signal.SIGINT)
+        and type(proc.get("controller_status")) is int
+        and proc["controller_status"] == 0,
+        "Gazebo/controller process did not finish cleanly",
+    )
 
 
 def snapshot_stamps(dt):
@@ -722,6 +780,46 @@ def control(logpath, receipt, case):
     )
 
 
+def run_controller(argv, env, proc, timeout=55):
+    # Retain the actual reaped status on timeout; don't buffer arbitrary child
+    # output in RAM. The controller can itself spawn a gz service client.
+    with (
+        tempfile.TemporaryFile() as output,
+        subprocess.Popen(
+            argv,
+            stdout=output,
+            stderr=subprocess.STDOUT,
+            env=env,
+            preexec_fn=capped,
+            start_new_session=True,
+        ) as controller,
+    ):
+        try:
+            controller.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            proc["controller_timeout"] = True
+            try:
+                os.killpg(controller.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            controller.wait(timeout=5)
+        proc["controller_status"] = controller.returncode
+        size = os.fstat(output.fileno()).st_size
+        if controller.returncode or "controller_timeout" in proc or size > MIB:
+            proc["controller_output_bytes"] = size
+            output.seek(max(0, size - 1400))
+            proc["controller_tail"] = output.read(1400).decode(errors="replace")
+            raise ValueError(
+                (
+                    "paused controller timed out"
+                    if "controller_timeout" in proc
+                    else "paused controller failed or exceeded output bound"
+                )
+                + ": "
+                + proc["controller_tail"]
+            )
+
+
 def capture(tmp, lib, case, rec):
     logpath = tmp / "server.log"
     receipt = tmp / "receipt.json"
@@ -732,6 +830,7 @@ def capture(tmp, lib, case, rec):
             filter(None, (str(lib), os.getenv("GZ_SIM_SYSTEM_PLUGIN_PATH")))
         ),
     }
+    proc = rec["process"] = {}
     with logpath.open("xb") as logfile:
         server = subprocess.Popen(
             ["gz", "sim", "-v", "4", "-s", str(tmp / "world.sdf")],
@@ -742,7 +841,7 @@ def capture(tmp, lib, case, rec):
             preexec_fn=capped,
         )
         try:
-            p = subprocess.run(
+            run_controller(
                 [
                     sys.executable,
                     str(Path(__file__).resolve()),
@@ -751,23 +850,38 @@ def capture(tmp, lib, case, rec):
                     str(receipt),
                     case.name,
                 ],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                timeout=55,
-                env=env,
-            )
-            need(
-                p.returncode == 0,
-                "paused controller failed: "
-                + p.stdout[-1400:].decode(errors="replace"),
+                env,
+                proc,
             )
         finally:
+            proc["server_before_stop"] = server.poll()
             try:
                 td.stop(server)
             finally:
-                rec["server_log"] = limited(logpath, MAX_LOG).decode()
-                if receipt.exists():
-                    rec["receipt"] = td.parse(limited(receipt, MIB))
+                proc["server_after_stop"] = server.poll()
+                archive_capture_files(logpath, receipt, rec)
+
+
+def archive_capture_files(logpath, receipt, rec):
+    failures = []
+    for path, limit, key in (
+        (logpath, MAX_LOG, "server_log"),
+        (receipt, MIB, "receipt"),
+    ):
+        if key == "receipt" and not path.exists():
+            continue
+        try:
+            data = limited(path, limit)
+            try:
+                rec[key] = data.decode() if key == "server_log" else td.parse(data)
+            except ERRORS:
+                # A crash may truncate a UTF-8 code point or a JSON record.
+                # Never repair native data for acceptance, nor lose other evidence.
+                rec["invalid_" + key + "_b64"] = base64.b64encode(data).decode()
+                raise
+        except ERRORS as exc:
+            failures.append(f"{key}: {exc}")
+    need(not failures, "; ".join(failures))
 
 
 def collect(raw, tmp):
@@ -811,14 +925,19 @@ def collect(raw, tmp):
     for case in CASES:
         d = tmp / case.name
         d.mkdir()
-        sdf, _ = build_fixture(case)
+        sdf, ledger = build_fixture(case)
         (d / "world.sdf").write_text(sdf)
         rec = raw["trials"][case.name] = {"sdf": sdf}
         try:
             capture(d, lib, case, rec)
-            paths.add(engine(rec["server_log"]))
         except ERRORS as exc:
             rec["capture_error"] = str(exc)
+        # Even a solver abort may leave a valid startup load path for package
+        # provenance. It is not a successful trial.
+        try:
+            paths.add(physics_startup(rec["server_log"], ledger)["loaded_plugin"])
+        except ERRORS:
+            pass  # evaluate reports the per-case missing/ambiguous readback
     need(len(paths) == 1, "no unique observed loaded engine")
     imp.document_dependency(raw["dependency"], paths.pop())
 
@@ -833,9 +952,10 @@ def evaluate(raw):
         "revision": raw["revision"],
         "run_key": raw["run_key"],
         "trials": {},
-        "scope": "Discrete public synthetic passive and rigid seven-link contact; no robot or hardware qualification.",
+        "scope": "Public synthetic PGS candidate: passive and rigid seven-link contact. Stock startup identifies the primary solver, not per-step solver use or fallback. No robot or hardware qualification.",
     }
     try:
+        need(raw["schema"] == RAW_SCHEMA, "wrong PGS candidate schema")
         if "setup_error" in raw:
             out["setup_error"] = raw["setup_error"]
         need(raw["source_sha256"] == sources(), "source manifest differs")
@@ -852,9 +972,20 @@ def evaluate(raw):
                 need(sdf == rec["sdf"], "captured fixture differs")
                 trial["sdf_sha256"] = td.sha(sdf.encode())
                 if "capture_error" in rec:
-                    raise ValueError(rec["capture_error"])
+                    trial["capture_error"] = rec["capture_error"]
+                if "process" in rec:
+                    trial["process"] = rec["process"]
                 log = rec["server_log"]
-                paths.add(engine(log))
+                trial["physics_startup"] = physics_startup(log, ledger)
+                paths.add(trial["physics_startup"]["loaded_plugin"])
+                if "capture_error" in rec:
+                    raise ValueError(rec["capture_error"])
+                need(
+                    "invalid_receipt_b64" not in rec
+                    and "invalid_server_log_b64" not in rec,
+                    "malformed acquisition bytes in raw trial",
+                )
+                clean_process(rec["process"])
                 rows = rows_from(log, case)
                 validate_native(rows, case, ledger)
                 trial["fall_control"] = fall_control(rows, case, ledger)
@@ -1042,7 +1173,16 @@ def main():
                         n: {
                             k: v
                             for k, v in s.items()
-                            if k in ("accepted", "native_steps", "error", "wire")
+                            if k
+                            in (
+                                "accepted",
+                                "native_steps",
+                                "error",
+                                "wire",
+                                "physics_startup",
+                                "process",
+                                "capture_error",
+                            )
                         }
                         for n, s in report["trials"].items()
                     },

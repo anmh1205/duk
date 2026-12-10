@@ -26,6 +26,9 @@ INERTIA_TAGS = ("ixx", "ixy", "ixz", "iyy", "iyz", "izz")
 COMPONENTS = ((0, 0), (0, 1), (0, 2), (1, 1), (1, 2), (2, 2))
 POSE_TOPIC = f"/world/{WORLD}/model/{MODEL}/pose"
 CONTACT_TOPIC = "/duk_passive/contact"
+# SDF requests only; neither backend selection nor fallback use is measured here.
+REQUESTED_PRIMARY_SOLVER = "pgs"
+REQUESTED_COLLISION_DETECTOR = "ode"
 
 
 @dataclass(frozen=True)
@@ -212,8 +215,8 @@ def build_fixture(case):
     _text(physics, "max_step_size", "0.001" if case.dt_ns == 1_000_000 else "0.0005")
     _text(physics, "real_time_factor", "0.15")
     dart = ET.SubElement(physics, "dart")
-    _text(dart, "collision_detector", "ode")
-    _text(ET.SubElement(dart, "solver"), "solver_type", "dantzig")
+    _text(dart, "collision_detector", REQUESTED_COLLISION_DETECTOR)
+    _text(ET.SubElement(dart, "solver"), "solver_type", REQUESTED_PRIMARY_SOLVER)
     engine = ET.SubElement(
         world,
         "plugin",
@@ -250,6 +253,8 @@ def build_fixture(case):
     sdf = ET.tostring(root, encoding="utf-8", xml_declaration=True).decode() + "\n"
     ledger = {
         "scope": "DECLARED_PUBLIC_INPUT_ONLY",
+        "requested_primary_solver": REQUESTED_PRIMARY_SOLVER,
+        "requested_collision_detector": REQUESTED_COLLISION_DETECTOR,
         "source_sha256": MODEL_SHA256,
         "license_sha256": LICENSE_SHA256,
         "sdf_sha256": _digest(sdf.encode()),

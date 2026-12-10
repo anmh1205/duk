@@ -25,6 +25,38 @@ ANCHORS = {
 }
 
 
+# SHA-256 of the exact XML emitted by git archive of the Dantzig baseline
+# a5d7cc02e36e2ac25430b139bee33608e8a7abfa. No Git checkout needed at test time.
+DANTZIG_SDF_SHA256 = {
+    "fixed-0.0005-near-ground_first": "79a9fa2240669187f6acaf1378f8d9f65d4286cf665a1131c7f32163af7dd53a",
+    "fixed-0.0005-near-robot_first": "f303f18297bb0e51b0e8e40c78553a91bf4f64ed2b62ef33225902e948c4acb1",
+    "fixed-0.0005-offset-ground_first": "926ec71f45d61db4b224202ce720d97a3dfa1b64ef1a37be2fbef907ca8f4628",
+    "fixed-0.0005-offset-robot_first": "0578f87b75b0539f41251e0a98583277fde58faa7b493a06e01136275b3d9166",
+    "fixed-0.001-near-ground_first": "4ade749f4230cf1dfd7006de4ee584eb8fbd61fdbda59220054fa32b6013f7e9",
+    "fixed-0.001-near-robot_first": "3f19a2809617cdf5ba75eb4b42abbef4f0661c0ed6300181919a0fe412feabf2",
+    "fixed-0.001-offset-ground_first": "c0d1b43549ec9af6d829f90a77b7afc74f383ddf7da5fc0ec1d20bd1ab7230b6",
+    "fixed-0.001-offset-robot_first": "f196c7bb388d240952954aa7247e50adda8ed3096b5a1220de3c5e783d52c034",
+    "passive-0.0005-near-ground_first": "e022a35957c807611976f4c5ba1790a7157c0716d8edd998a48c28a05f35b779",
+    "passive-0.0005-near-robot_first": "04cc25f0f0435ad1d6739a616f7ea3e27ac7052604821bfc61384f7ada894aa5",
+    "passive-0.0005-offset-ground_first": "adccb112f5768b66479fea2240704ad2373ff15c3d18045fe86adff0410d94ed",
+    "passive-0.0005-offset-robot_first": "b7008e05bd2a926276a6cf20114cf272b4de86acf314ebb89bd6756459319b47",
+    "passive-0.001-near-ground_first": "165102b901e585ddbd2f43a7ae0eb10eb17b8a38335d20487f6ca0562617871a",
+    "passive-0.001-near-robot_first": "d7e859fefa97a8070e64a9fd94baa990d6ab8f08bd81a884570277e357c5bbf5",
+    "passive-0.001-offset-ground_first": "048dd01c4d5e02fca50a2e3b6ed6dc42f0bfe07467143342d35346ae125c4578",
+    "passive-0.001-offset-robot_first": "81dc3a8c39a5197a4cd26c1a42a913b0be9ed92ea3617633f5659d029611fe23",
+}
+
+
+@pytest.mark.parametrize("case", f.CASES, ids=lambda c: c.name)
+def test_only_primary_solver_differs_from_dantzig_fixture_bytes(case):
+    world = f.build_fixture(case)[0].encode()
+    candidate = b"<solver_type>pgs</solver_type>"
+    baseline = b"<solver_type>dantzig</solver_type>"
+    assert world.count(candidate) == 1
+    restored = world.replace(candidate, baseline, 1)
+    assert hashlib.sha256(restored).hexdigest() == DANTZIG_SDF_SHA256[case.name]
+
+
 def transform(element):
     pose = np.fromstring(element.findtext("pose", "0 0 0 0 0 0"), sep=" ")
     assert pose.shape == (6,)
@@ -235,7 +267,9 @@ def test_inputs(case):
         == "gz-physics-dartsim-plugin"
     )
     assert world.findtext("physics/dart/collision_detector") == "ode"
-    assert world.findtext("physics/dart/solver/solver_type") == "dantzig"
+    assert world.findtext("physics/dart/solver/solver_type") == "pgs"
+    assert ledger["requested_primary_solver"] == "pgs"
+    assert ledger["requested_collision_detector"] == "ode"
     assert world.findtext(".//sensor/contact/topic") == "/duk_passive/contact"
     assert world.findtext(".//sensor/contact/collision") == "tire"
     assert (

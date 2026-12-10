@@ -5,6 +5,7 @@ import copy
 import gzip
 import json
 import os
+import signal
 import sys
 from pathlib import Path
 
@@ -19,7 +20,23 @@ ENGINE = (
     r.imp.PREFIX
     / "gz_physics_vendor/lib/gz-physics-7/engine-plugins/libgz-physics-dartsim-plugin.so"
 )
-LOADED = f"Gazebo Sim Server v\x1b[0m8.15.0\nLoaded [{r.imp.CLASS}] from library [{ENGINE}]\nLoaded system [duk::PassiveAngularObserver] for entity [1]\n"
+# Stock line grammar seen in 48648858405; these tiny strings are manufactured
+# unit fixtures, not a contact run. In particular no per-step solver is reported.
+SOLVER = "[Msg] Using [PgsBoxedLcpSolver] solver.\n"
+COLLISION = "[Msg] Using [ode] collision detector\n"
+LOADED = (
+    "[Msg] Gazebo Sim Server v\x1b[0m8.15.0\n"
+    f"[Dbg] [Physics.cc:1004] Loaded [{r.imp.CLASS}] from library [{ENGINE}]\n"
+    "[Dbg] [SystemManager.cc:80] Loaded system [duk::PassiveAngularObserver] for entity [1]\n"
+    + COLLISION
+    + SOLVER
+)
+DECLARED = {"requested_primary_solver": "pgs", "requested_collision_detector": "ode"}
+CLEAN_PROCESS = {
+    "controller_status": 0,
+    "server_before_stop": None,
+    "server_after_stop": 0,
+}
 
 
 def select(topo="fixed", ground="near"):
@@ -347,7 +364,7 @@ def test_log_parser(damage):
 
 @pytest.mark.parametrize("damage", ["version", "double", "plugin_missing", "path"])
 def test_actual_server_version_and_backend(damage):
-    assert r.engine(LOADED) == str(ENGINE)
+    assert r.physics_startup(LOADED, DECLARED)["loaded_plugin"] == str(ENGINE)
     value = {
         "version": LOADED.replace("8.15.0", "8.14.0"),
         "double": LOADED * 2,
@@ -355,7 +372,208 @@ def test_actual_server_version_and_backend(damage):
         "path": LOADED.replace("/opt/ros/jazzy", "/tmp"),
     }[damage]
     with pytest.raises(ValueError):
-        r.engine(value)
+        r.physics_startup(value, DECLARED)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "absent_solver",
+        "absent_detector",
+        "twice",
+        "contradiction",
+        "wrong_case",
+        "other_detector",
+        "prefixed",
+        "unrecognized_suffix",
+        "wrong_level",
+        "first_tick_at_zero",
+        "after_tick",
+        "duplicate_after_tick",
+        "ignored_feature",
+        "unknown_backend",
+        "nonstock_server",
+        "nonstock_observer",
+        "nonstock_backend",
+        "wrong_declared_solver",
+        "wrong_declared_detector",
+    ],
+)
+def test_unique_stock_pgs_startup(bad):
+    ansi = LOADED.replace("[Pgs", "[\x1b[0m\x1b[1;32mPgs")
+    readback = r.physics_startup(ansi, DECLARED)
+    assert readback == {
+        "gazebo_sim": "8.15.0",
+        "class": r.imp.CLASS,
+        "loaded_plugin": str(ENGINE),
+        **DECLARED,
+        "observed_primary_solver": "PgsBoxedLcpSolver",
+        "observed_collision_detector": "ode",
+    }
+    log = {
+        "absent_solver": LOADED.replace(SOLVER, ""),
+        "absent_detector": LOADED.replace(COLLISION, ""),
+        "twice": LOADED + SOLVER,
+        "contradiction": LOADED + SOLVER.replace("Pgs", "Dantzig"),
+        "wrong_case": LOADED.replace("Pgs", "pgs"),
+        "other_detector": LOADED + COLLISION.replace("ode", "fcl"),
+        "prefixed": LOADED.replace(SOLVER, "echo: " + SOLVER),
+        "unrecognized_suffix": LOADED + SOLVER.replace("solver.", "solver. BAD"),
+        "wrong_level": LOADED.replace("[Msg] Using", "[Dbg] Using"),
+        "first_tick_at_zero": r.MARK + "{}\n" + LOADED,
+        "after_tick": LOADED.replace(SOLVER, r.MARK + "{}\n" + SOLVER),
+        "duplicate_after_tick": LOADED + r.MARK + "{}\n" + COLLISION,
+        "ignored_feature": LOADED + "[SolverFeature]. Options will be ignored\n",
+        "unknown_backend": LOADED
+        + "[Dbg] [Physics.cc:1004] Loaded [other] from library [/other]\n",
+        "nonstock_server": "echo " + LOADED,
+        "nonstock_observer": LOADED.replace("SystemManager.cc", "Custom.cc"),
+        "nonstock_backend": LOADED.replace("Physics.cc", "Custom.cc"),
+    }.get(bad, LOADED)
+    decl = dict(DECLARED)
+    if bad == "wrong_declared_solver":
+        decl["requested_primary_solver"] = "dantzig"
+    if bad == "wrong_declared_detector":
+        decl["requested_collision_detector"] = True
+    with pytest.raises(ValueError):
+        r.physics_startup(log, decl)
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("controller_status", False),
+        ("controller_status", None),
+        ("controller_status", 1),
+        ("server_before_stop", False),
+        ("server_before_stop", 0),
+        ("server_after_stop", False),
+        ("server_after_stop", None),
+        ("server_after_stop", -6),
+    ],
+)
+def test_process_status_is_observed_and_typed(key, value):
+    for status in (0, -signal.SIGINT, 128 + signal.SIGINT):
+        r.clean_process({**CLEAN_PROCESS, "server_after_stop": status})
+    with pytest.raises(ValueError):
+        r.clean_process({**CLEAN_PROCESS, key: value})
+    with pytest.raises(ValueError):
+        r.clean_process({k: v for k, v in CLEAN_PROCESS.items() if k != key})
+
+
+@pytest.mark.parametrize("outcome", ["clean", "aborted", "partial_receipt"])
+def test_capture_real_subprocess_status_without_gazebo(monkeypatch, tmp_path, outcome):
+    """Real child exit status, signals and shared regular log, but no Gazebo/transport."""
+
+    def script(name, body):
+        p = tmp_path / name
+        p.write_text("#!" + sys.executable + "\n" + body)
+        p.chmod(0o700)
+        return str(p)
+
+    aborted = outcome == "aborted"
+    ready = tmp_path / "ready"
+    script(
+        "gz",
+        "import signal, sys, time\nfrom pathlib import Path\n"
+        "signal.signal(signal.SIGINT, lambda *_: sys.exit(0))\n"
+        f"print({LOADED!r}, end='', flush=True)\n"
+        f"Path({str(ready)!r}).touch()\n"
+        + ("sys.exit(17)\n" if aborted else "time.sleep(15)\n"),
+    )
+    controller = script(
+        "controller",
+        "import sys, time\nfrom pathlib import Path\n"
+        "for _ in range(250):\n"
+        f"    if Path({str(ready)!r}).exists(): break\n"
+        "    time.sleep(0.01)\n"
+        "else: sys.exit(4)\n"
+        + (
+            "time.sleep(0.15)\nprint('method-control failed')\nsys.exit(9)\n"
+            if aborted
+            else f"Path(sys.argv[4]).write_bytes({b'{partial' if outcome == 'partial_receipt' else b'{}'!r})\n"
+        ),
+    )
+    monkeypatch.setattr(sys, "executable", controller)
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+    rec = {}
+    if aborted:
+        with pytest.raises(RuntimeError, match="Gazebo exited"):
+            r.capture(tmp_path, tmp_path, select(), rec)
+        assert rec["process"] == {
+            "controller_status": 9,
+            "controller_output_bytes": len("method-control failed\n"),
+            "controller_tail": "method-control failed\n",
+            "server_before_stop": 17,
+            "server_after_stop": 17,
+        }
+    else:
+        if outcome == "partial_receipt":
+            with pytest.raises(ValueError):
+                r.capture(tmp_path, tmp_path, select(), rec)
+            assert (
+                base64.b64decode(rec["invalid_receipt_b64"], validate=True)
+                == b"{partial"
+            )
+            assert "receipt" not in rec
+        else:
+            r.capture(tmp_path, tmp_path, select(), rec)
+            assert rec["receipt"] == {}
+        assert rec["process"] == CLEAN_PROCESS
+    assert rec["server_log"] == LOADED
+
+
+@pytest.mark.parametrize("valid_receipt", [False, True])
+def test_truncated_native_utf8_preserves_both_raw_inputs(tmp_path, valid_receipt):
+    server, receipt = tmp_path / "server.log", tmp_path / "receipt.json"
+    log = LOADED.encode() + b"partial utf8: \xc3"
+    wire = b'{"ok":true}' if valid_receipt else b'{"ok":'
+    server.write_bytes(log)
+    receipt.write_bytes(wire)
+    rec = {}
+    with pytest.raises(ValueError, match="server_log"):
+        r.archive_capture_files(server, receipt, rec)
+    assert "server_log" not in rec
+    assert base64.b64decode(rec["invalid_server_log_b64"], validate=True) == log
+    if valid_receipt:
+        assert rec["receipt"] == {"ok": True}
+    else:
+        assert "receipt" not in rec
+        assert base64.b64decode(rec["invalid_receipt_b64"], validate=True) == wire
+
+
+@pytest.mark.parametrize("mode", ["timeout", "oversize"])
+def test_controller_preserves_bounded_failure_observations(mode):
+    # Actual process and output, not a native Gazebo trial. Don't invent a
+    # status code when terminating; also reject excessive output with exit 0.
+    payload = (
+        "import os,time; os.write(1,b'ready\\n'); time.sleep(30)"
+        if mode == "timeout"
+        else (f"import os; os.write(1,b'x'*{r.MIB + 8192}+b'END')")
+    )
+    proc = {}
+    with pytest.raises(ValueError, match="controller"):
+        r.run_controller(
+            [sys.executable, "-c", payload],
+            os.environ.copy(),
+            proc,
+            timeout=0.5 if mode == "timeout" else 10,
+        )
+    if mode == "timeout":
+        assert proc == {
+            "controller_timeout": True,
+            "controller_status": -signal.SIGKILL,
+            "controller_output_bytes": 6,
+            "controller_tail": "ready\n",
+        }
+    else:
+        assert proc == {
+            "controller_status": 0,
+            "controller_output_bytes": r.MIB + 8195,
+            "controller_tail": "x" * 1397 + "END",
+        }
+    with pytest.raises(ValueError):
+        r.clean_process({**CLEAN_PROCESS, **proc})
 
 
 def failed_archive(monkeypatch, tmp_path):
@@ -378,6 +596,7 @@ def failed_archive(monkeypatch, tmp_path):
         "report",
         "raw",
         "source",
+        "legacy_v2",
         "truncated",
         "stale",
         "wrong_directory",
@@ -404,10 +623,13 @@ def test_rejected_evidence_replays_and_is_not_promoted(monkeypatch, tmp_path, ba
         (out / r.REPORT).write_bytes(r.fields(x))
     if bad in ("raw", "truncated"):
         (out / r.RAW).write_bytes(b"truncated")
-    if bad == "source":
+    if bad in ("source", "legacy_v2"):
         p = out / r.RAW
         raw = json.loads(gzip.decompress(p.read_bytes()))
-        raw["source_sha256"] = {}
+        if bad == "legacy_v2":
+            raw["schema"] = "duk.public.passive-angular.raw.v2"
+        else:
+            raw["source_sha256"] = {}
         data = gzip.compress(r.fields(raw))
         p.write_bytes(data)
         q = out / r.REPORT
@@ -542,6 +764,7 @@ def test_evaluate_keeps_closure_rejection_even_with_other_gate_pass(monkeypatch)
     rows, ledger = setup_rows(case)
     sdf, _ = r.build_fixture(case)
     raw = {
+        "schema": r.RAW_SCHEMA,
         "revision": REV,
         "run_key": KEY,
         "source_sha256": r.sources(),
@@ -549,6 +772,7 @@ def test_evaluate_keeps_closure_rejection_even_with_other_gate_pass(monkeypatch)
             r.CAL: {
                 "sdf": sdf,
                 "server_log": LOADED,
+                "process": CLEAN_PROCESS,
                 "receipt": receipt(case, rows, ledger),
             }
         },
@@ -577,6 +801,87 @@ def test_evaluate_keeps_closure_rejection_even_with_other_gate_pass(monkeypatch)
         "pair_maxima": {"v_m_s": 0.09},
     }
     assert trial["momentum"]["accepted"] is True
+
+
+@pytest.mark.parametrize(
+    "bad", ["none", "dantzig", "no_process", "capture_error", "conflicting_raw"]
+)
+def test_candidate_requires_all_startup_receipts_independent_of_mechanics(
+    monkeypatch, bad
+):
+    """Route-only controls: deliberately stub mechanics and package provenance."""
+    import closure_gate
+    import passive_gate
+
+    raw = {
+        "schema": r.RAW_SCHEMA,
+        "revision": REV,
+        "run_key": KEY,
+        "source_sha256": r.sources(),
+        "plugin_sha256": "a" * 64,
+        "dependency": {},
+        "trials": {
+            c.name: {
+                "sdf": r.build_fixture(c)[0],
+                "server_log": LOADED,
+                "process": CLEAN_PROCESS.copy(),
+                "receipt": {},
+            }
+            for c in r.CASES
+        },
+    }
+    target = r.CASES[-1].name
+    assert target != r.CAL
+    rec = raw["trials"][target]
+    if bad == "dantzig":
+        rec["server_log"] = LOADED.replace("Pgs", "Dantzig")
+    if bad == "conflicting_raw":
+        rec["invalid_server_log_b64"] = "ww=="
+    if bad == "no_process":
+        del rec["process"]
+    if bad == "capture_error":
+        rec.update(
+            capture_error="premature native exit", process={"server_before_stop": -6}
+        )
+    for f in ("validate_native", "fall_control", "verify_wire"):
+        monkeypatch.setattr(r, f, lambda *_: {})
+    monkeypatch.setattr(
+        closure_gate, "score_closure", lambda *_, **__: {"accepted": True}
+    )
+    calibration = []
+    scores = []
+
+    def calibrate(rows, **kw):
+        calibration.append((rows, kw["dt_ns"]))
+        return -1
+
+    def score(rows, **kw):
+        scores.append((rows, kw["force_sign"]))
+        return {"accepted": True}
+
+    monkeypatch.setattr(r, "rows_from", lambda _, case: [case.name])
+    monkeypatch.setattr(passive_gate, "calibrate", calibrate)
+    monkeypatch.setattr(passive_gate, "score_case", score)
+    monkeypatch.setattr(r.imp, "check_provenance", lambda *_: {})
+    report = r.evaluate(raw)
+    assert calibration == [(["fixed-0.001-near-ground_first"], 1_000_000)]
+    assert scores == [
+        ([k], -1)
+        for k in (r.CAL, *(c.name for c in r.CASES if c.name != r.CAL))
+        if bad == "none" or k != target
+    ]
+    assert report["accepted"] is (bad == "none")
+    assert sum(t["accepted"] for t in report["trials"].values()) == (
+        16 if bad == "none" else 15
+    )
+    trial = report["trials"][target]
+    assert ("physics_startup" in trial) == (bad != "dantzig")
+    if bad == "capture_error":
+        assert (
+            trial["capture_error"] == "premature native exit"
+            and trial["process"] == rec["process"]
+        )
+    assert ("momentum" in trial) == (bad == "none")
 
 
 def discovery_fixture(passive=True):
