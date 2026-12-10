@@ -155,6 +155,37 @@ def test_loaded_backend_evidence_is_the_shared_library(name):
         r.loaded_backend(line + "\nContacts won't be computed")
 
 
+# Exact SGR boundaries from the native Jazzy / Gazebo Physics.cc load line.
+COLORED_DART_LOAD = (
+    "\x1b[1;36m[Dbg] [Physics.cc:1004] \x1b[0m\x1b[1;36mLoaded ["
+    "\x1b[0m\x1b[1;36mgz::physics::dartsim::Plugin\x1b[0m\x1b[1;36m] from library ["
+    "\x1b[0m\x1b[1;36m/opt/ros/jazzy/opt/gz_physics_vendor/lib/gz-physics-7/"
+    "engine-plugins/libgz-physics-dartsim-plugin.so\x1b[0m\x1b[1;36m]"
+    "\x1b[0m\x1b[1;36m\x1b[0m"
+)
+
+
+def test_loaded_backend_preserves_class_from_real_split_color_line():
+    assert r.loaded_backend(COLORED_DART_LOAD) == "gz::physics::dartsim::Plugin"
+
+
+@pytest.mark.parametrize(
+    "log",
+    [
+        COLORED_DART_LOAD + "\n" + COLORED_DART_LOAD,
+        COLORED_DART_LOAD.replace("plugin.so", "plugin.so.other"),
+        COLORED_DART_LOAD.replace("plugin.so", "plugin.\x1b[2Jso"),
+        COLORED_DART_LOAD + "\nContacts won't \x1b[0m\x1b[1;33mbe computed",
+        COLORED_DART_LOAD
+        + "\n[CollisionDetectorFeature]. \x1b[33mOptions will be ignored",
+        COLORED_DART_LOAD + "\n[SolverFeature]. Options will be \x1b[0mignored",
+    ],
+)
+def test_colored_log_does_not_hide_ambiguity_wrong_library_or_warnings(log):
+    with pytest.raises(ValueError):
+        r.loaded_backend(log)
+
+
 @pytest.mark.parametrize(
     "damage", ["none", "digest", "world", "score", "status", "raw_stamp", "routes"]
 )

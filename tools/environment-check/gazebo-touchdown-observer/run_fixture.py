@@ -255,6 +255,9 @@ def capture(work, build, dt, raw):
 def loaded_backend(log):
     # Physics.cc emits this only after successful RequestEngine. Match the
     # library basename, not a parent directory containing the word "dartsim".
+    # gz can toggle terminal colors between streamed fragments of the same
+    # message. Strip only SGR for these checks; retain the original server log.
+    log = re.sub(r"\x1b\[[0-9;]*m", "", log)
     matches = re.findall(r"Loaded \[([^\]\n]+)\] from library \[([^\]\n]+)\]", log)
     candidates = [
         name
