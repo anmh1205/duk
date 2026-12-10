@@ -1,0 +1,322 @@
+name: Public passive engine isolation
+
+# Diagnostic of the public offset fixture; never a DUK qualification or a merge gate.
+on:
+  push:
+    branches: ["ci/duk-passive-isolation"]
+    paths:
+      - ".github/workflows/public-passive-isolation.yml"
+      - "tools/environment-check/gazebo-passive-angular/isolation/**"
+
+permissions:
+  contents: read
+
+jobs:
+  diagnostic:
+    name: Ten offset-only native diagnosis cases (not acceptance)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      ROS_DISTRO: jazzy
+      BENCH: tools/environment-check/gazebo-passive-angular/isolation
+      BASE: a5d7cc02e36e2ac25430b139bee33608e8a7abfa
+      RUN_KEY: ${{ github.run_id }}:${{ github.run_attempt }}
+      TAG: ${{ github.run_id }}-${{ github.run_attempt }}
+      OUTDIR: .local/simulation/passive-isolation-${{ github.run_id }}-${{ github.run_attempt }}
+
+    steps:
+      - name: Check out the exact pushed revision without saved credentials
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify public scope and freeze original benchmark and toolchain inputs
+        id: scope
+        run: |
+          set -euo pipefail
+          jq -e '.repository.full_name == "anmh1205/duk" and .repository.private == false' "$GITHUB_EVENT_PATH" >/dev/null
+          test "$GITHUB_REF" = refs/heads/ci/duk-passive-isolation
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git merge-base --is-ancestor "$BASE" "$GITHUB_SHA"
+          test "$(git rev-parse "$BASE^{tree}")" = d32849ccc1a30c7acd15b4408497ac22cc3e33c0
+          python3 - <<'PY_SCOPE'
+          import os, subprocess
+          e = os.environ
+          def git(*args):
+              return subprocess.check_output(("git", *args))
+          if git("ls-files", "--others", "-z"):
+              raise SystemExit("checkout has untracked inputs, including ignored files")
+          names = {"isolation_fixtures.py", "test_isolation_fixtures.py", "DESIGN.md",
+                   "run_isolation.py", "test_run_isolation.py"}
+          expected = {(e["BENCH"] + "/" + n).encode("ascii") for n in names}
+          expected.add(b".github/workflows/public-passive-isolation.yml")
+          raw = git("diff", "--raw", "--no-abbrev", "--no-renames", "-z", e["BASE"], e["GITHUB_SHA"], "--")
+          fields = raw.split(b"\0")
+          if fields[-1] != b"" or len(fields) != 2 * len(expected) + 1:
+              raise SystemExit("expected exactly six newly added public files")
+          seen = set()
+          for entry, path in zip(fields[0:-1:2], fields[1:-1:2]):
+              before, after, old, new, op = entry.split()
+              if (before != b":000000" or after not in (b"100644", b"100755") or op != b"A"
+                      or old != b"0"*40 or path not in expected or path in seen):
+                  raise SystemExit("unexpected path, type, or non-addition in diagnostic diff")
+              seen.add(path)
+          if seen != expected:
+              raise SystemExit("missing required public files")
+          PY_SCOPE
+          test ! -e data/cad
+          test ! -L data/cad
+          test ! -e .local
+          test ! -L .local
+          printf 'DEV_UID=%s\nDEV_GID=%s\n' "$(id -u)" "$(id -g)" >> "$GITHUB_ENV"
+
+      - name: Start the same headless Jazzy image and record its actual local image ID
+        id: image
+        run: |
+          set -euo pipefail
+          python3 tools/dev/duk-dev.py configure --preset headless
+          python3 tools/dev/duk-dev.py up
+          cid=$(docker compose -f compose.yaml -f environment/compose/simulation.yaml -f .local/simulation/compose.json ps -q dev)
+          [[ "$cid" =~ ^[0-9a-f]{12,64}$ ]]
+          record=$(docker inspect --type container --format '{{.Id}} {{.Image}} {{.State.Running}}' "$cid")
+          read -r full img running <<< "$record"
+          [[ "$full" =~ ^[0-9a-f]{64}$ && "$full" == "$cid"* ]]
+          [[ "$img" =~ ^sha256:[0-9a-f]{64}$ && "$running" = true ]]
+          printf 'NATIVE_IMAGE_ID=%s\nNATIVE_CONTAINER_ID=%s\n' "$img" "$full" >> "$GITHUB_ENV"
+
+      - name: Check actual native versions and run diagnostic tests first
+        run: |
+          set -euo pipefail
+          docker exec -i -e BENCH "$NATIVE_CONTAINER_ID" bash -lc '
+              set -eo pipefail
+              source /opt/ros/jazzy/setup.bash
+              test "$ROS_DISTRO" = jazzy
+              version=$(gz sim --version)
+              printf "%s\n" "$version"
+              grep -Eiq "(^|[[:space:]])version[[:space:]]+8[.]15[.]0([[:space:]]|$)" <<< "$version"
+              python -c "import gz.msgs10.contacts_pb2, gz.msgs10.pose_v_pb2, gz.transport13"
+              python -m pytest -q "$BENCH"
+            '
+
+      - name: Confirm a fresh destination before any native diagnostic capture
+        id: fresh
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^[0-9]+-[0-9]+$ ]]
+          test "$RUN_KEY" = "${TAG/-/:}"
+          test "$(realpath -e .local/simulation)" = "$GITHUB_WORKSPACE/.local/simulation"
+          test "$OUTDIR" = ".local/simulation/passive-isolation-$TAG"
+          test ! -e "$OUTDIR"
+          test ! -L "$OUTDIR"
+
+      - name: Observe the ten public offset cases and retain native terminal or abort records
+        id: capture
+        run: |
+          set -euo pipefail
+          docker exec -i -e BENCH -e OUTDIR -e RUN_KEY -e GITHUB_SHA "$NATIVE_CONTAINER_ID" bash -lc '
+              set -eo pipefail
+              source /opt/ros/jazzy/setup.bash
+              python "$BENCH/run_isolation.py" --run "$OUTDIR" --source-root "$PWD" \
+                --run-key "$RUN_KEY" --revision "$GITHUB_SHA"
+            '
+
+      - name: Snapshot only approved public raw files and record content digests
+        id: evidence
+        if: ${{ !cancelled() && steps.fresh.outcome == 'success' && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure') }}
+        env:
+          CAPTURE: ${{ steps.capture.outcome }}
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/public-passive-isolation-$TAG"
+          mkdir -m 0700 "$stage"
+          export STAGE="$stage"
+          python3 - <<'PY'
+          import gzip, hashlib, io, json, os, stat, tarfile
+          from pathlib import Path
+
+          e = os.environ
+          src = Path(e["GITHUB_WORKSPACE"]) / e["OUTDIR"]
+          if src.resolve(strict=True) != src or not src.is_dir():
+              raise ValueError("unexpected capture destination")
+          stage = Path(e["STAGE"])
+          MiB = 1 << 20
+          roots = {"provenance.json": MiB, "report.json": 2*MiB, "build.log": MiB}
+          trial = {"case.sdf": MiB, "ledger.json": MiB, "native.log": 12*MiB,
+                   "controller.json": MiB, "control.log": MiB, "process.json": MiB}
+          cases = [f"offset-{ns}ns-{solver}-{mode}" for ns in (500000, 1000000)
+                   for solver, mode in (("dantzig","held"), ("dantzig","cycle"),
+                                        ("pgs","held"), ("pgs","cycle"), ("dantzig","open"))]
+          paths = list(roots.items())
+          for case in cases:
+              d = src / case
+              if d.is_symlink() or (d.exists() and not d.is_dir()):
+                  raise ValueError(f"non-directory trial: {case}")
+              paths.extend((f"{case}/{n}", cap) for n, cap in trial.items())
+          # Open each component without following symlinks, including a trial directory
+          # replaced between enumeration and open. The journal need not have every file.
+          dflags = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
+          rootfd = os.open(Path(e["GITHUB_WORKSPACE"]), dflags)
+          for part in Path(e["OUTDIR"]).parts:
+              subfd = os.open(part, dflags, dir_fd=rootfd)
+              os.close(rootfd)
+              rootfd = subfd
+          digests, total = {}, 0
+          with (stage / "diagnostic.tar.gz").open("xb") as f, \
+               gzip.GzipFile(filename="", fileobj=f, mode="wb", mtime=0) as gz, \
+               tarfile.open(fileobj=gz, mode="w|", format=tarfile.USTAR_FORMAT) as ar:
+              for rel, cap in paths:
+                  parts = rel.split("/")
+                  parentfd = os.dup(rootfd)
+                  try:
+                      if len(parts) == 2:
+                          subfd = os.open(parts[0], dflags, dir_fd=parentfd)
+                          os.close(parentfd)
+                          parentfd = subfd
+                      fd = os.open(parts[-1], os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=parentfd)
+                  except FileNotFoundError:
+                      continue  # preserve a partial/failed attempt, never invent a file
+                  finally:
+                      os.close(parentfd)
+                  with os.fdopen(fd, "rb") as inp:
+                      s = os.fstat(inp.fileno())
+                      if not stat.S_ISREG(s.st_mode) or s.st_nlink != 1 or s.st_size > cap:
+                          raise ValueError(f"unsafe file or size: {rel}")
+                      if total + s.st_size > 132*MiB:
+                          raise ValueError("capture exceeds total bound")
+                      b = inp.read(s.st_size+1)
+                      end = os.fstat(inp.fileno())
+                      if (len(b), end.st_mtime_ns, end.st_ctime_ns) != (s.st_size, s.st_mtime_ns, s.st_ctime_ns):
+                          raise ValueError(f"changed during snapshot: {rel}")
+                  total += len(b)
+                  digests[rel] = hashlib.sha256(b).hexdigest()
+                  info = tarfile.TarInfo(rel)
+                  info.size, info.mode = len(b), 0o444
+                  ar.addfile(info, io.BytesIO(b))
+          if not total:
+              raise ValueError("no nonempty public evidence available")
+          meta = dict(repository="anmh1205/duk", revision=e["GITHUB_SHA"], base=e["BASE"],
+                      run_key=e["RUN_KEY"], image_id=e["NATIVE_IMAGE_ID"],
+                      container_id=e["NATIVE_CONTAINER_ID"], capture_step=e["CAPTURE"],
+                      diagnostic_only=True, acceptance_claim=False, files_sha256=digests)
+          (stage / "snapshot.json").write_text(json.dumps(meta, sort_keys=True, indent=2)+"\n")
+          PY
+          cd "$stage"
+          sha256sum diagnostic.tar.gz snapshot.json > SHA256SUMS
+          sha256sum --strict --check SHA256SUMS
+          chmod 0444 diagnostic.tar.gz snapshot.json SHA256SUMS
+          printf 'dir=%s\n' "$stage" >> "$GITHUB_OUTPUT"
+
+      - name: Independently replay exactly the archived snapshot
+        id: replay
+        if: ${{ !cancelled() && steps.evidence.outcome == 'success' }}
+        env:
+          VERIFIED_STAGE: ${{ steps.evidence.outputs.dir }}
+        run: |
+          set -euo pipefail
+          cd "$VERIFIED_STAGE"
+          sha256sum --strict --check SHA256SUMS
+          # Check the index against the exact member bytes: a valid outer digest does not
+          # by itself establish that the per-file index describes what gets replayed.
+          python3 - <<'PY_INDEX'
+          import hashlib, json, os, re, tarfile
+          e = os.environ
+          with open("snapshot.json", "rb") as f:
+              index = json.load(f)
+          expect = dict(repository="anmh1205/duk", revision=e["GITHUB_SHA"], base=e["BASE"],
+                        run_key=e["RUN_KEY"], image_id=e["NATIVE_IMAGE_ID"],
+                        container_id=e["NATIVE_CONTAINER_ID"])
+          if (any(index.get(k) != v for k, v in expect.items())
+                  or index.get("diagnostic_only") is not True or index.get("acceptance_claim") is not False):
+              raise ValueError("snapshot is not from this diagnostic capture")
+          files = index["files_sha256"]
+          seen, total = set(), 0
+          caps = {"provenance.json": 1, "report.json": 2, "build.log": 1,
+                  "case.sdf": 1, "ledger.json": 1, "native.log": 12,
+                  "controller.json": 1, "control.log": 1, "process.json": 1}
+          member = re.compile(r"(?:report\.json|provenance\.json|build\.log|offset-(?:500000|1000000)ns-"
+                              r"(?:dantzig-(?:open|held|cycle)|pgs-(?:held|cycle))/"
+                              r"(?:case\.sdf|ledger\.json|native\.log|controller\.json|control\.log|process\.json))")
+          with tarfile.open("diagnostic.tar.gz", "r|gz") as ar:
+              for m in ar:
+                  if not member.fullmatch(m.name) or m.name not in files or m.name in seen or not m.isfile():
+                      raise ValueError("unexpected or duplicate snapshot member")
+                  total += m.size
+                  if not 0 <= m.size <= caps[m.name.split("/")[-1]] << 20 or total > 132 << 20:
+                      raise ValueError("snapshot exceeds recorded bounds")
+                  with ar.extractfile(m) as stream:
+                      h = hashlib.sha256()
+                      for block in iter(lambda: stream.read(65536), b""):
+                          h.update(block)
+                  if h.hexdigest() != files[m.name]:
+                      raise ValueError("snapshot member disagrees with index")
+                  seen.add(m.name)
+          if not seen or seen != set(files):
+              raise ValueError("snapshot index has absent entries")
+          PY_INDEX
+          tar -cf - diagnostic.tar.gz snapshot.json SHA256SUMS | (
+            cd "$GITHUB_WORKSPACE"
+            docker exec -i -e BENCH -e RUN_KEY -e TAG -e GITHUB_SHA "$NATIVE_CONTAINER_ID" bash -lc '
+                set -eo pipefail
+                source /opt/ros/jazzy/setup.bash
+                replay=$(mktemp -d)
+                cleanup() { rm -rf -- "$replay"; }
+                trap cleanup EXIT
+                tar -xf - -C "$replay"
+                (cd "$replay" && sha256sum --strict --check SHA256SUMS)
+                mkdir "$replay/passive-isolation-$TAG"
+                tar -xzf "$replay/diagnostic.tar.gz" -C "$replay/passive-isolation-$TAG"
+                python "$BENCH/run_isolation.py" --verify "$replay/passive-isolation-$TAG" \
+                  --source-root "$PWD" --run-key "$RUN_KEY" --revision "$GITHUB_SHA"
+              '
+          )
+
+      - name: Upload only the snapshot even when diagnostic capture or replay failed
+        if: ${{ !cancelled() && steps.evidence.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: public-passive-isolation-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            ${{ steps.evidence.outputs.dir }}/diagnostic.tar.gz
+            ${{ steps.evidence.outputs.dir }}/snapshot.json
+            ${{ steps.evidence.outputs.dir }}/SHA256SUMS
+
+      - name: Distinguish acquisition and replay from mechanical acceptance
+        if: ${{ !cancelled() }}
+        env:
+          CAPTURE: ${{ steps.capture.outcome }}
+          EVIDENCE: ${{ steps.evidence.outcome }}
+          REPLAY: ${{ steps.replay.outcome }}
+          VERIFIED_STAGE: ${{ steps.evidence.outputs.dir }}
+        run: |
+          set -euo pipefail
+          printf 'Public checkout `%s`, run `%s`: capture **%s**, snapshot **%s**, replay **%s**.\n\n' \
+            "$GITHUB_SHA" "$RUN_KEY" "$CAPTURE" "$EVIDENCE" "$REPLAY" >> "$GITHUB_STEP_SUMMARY"
+          echo 'A successful diagnosis can record native engine aborts. Neither an abort nor a terminal horizon qualifies the mechanism or validates R42.' >> "$GITHUB_STEP_SUMMARY"
+
+          if test "$REPLAY" = success; then
+            cd "$VERIFIED_STAGE"
+            sha256sum --strict --check SHA256SUMS
+            python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json, re, tarfile
+          with tarfile.open("diagnostic.tar.gz", "r:gz") as archive:
+              report = json.load(archive.extractfile("report.json"))
+          assert report["complete_diagnostic_matrix"] is True and report["physical_acceptance"] is False
+          assert len(report["trials"]) == 10
+          print("\n| Offset case | Observed end | Native rows | Last sim time (ms) | Contact rows |")
+          print("|---|---|---:|---:|---:|")
+          labels = {"observed_full_horizon": "Full horizon", "observed_native_ode_abort_after_prefix": "Native ODE abort"}
+          for case, row in sorted(report["trials"].items()):
+              assert re.fullmatch(r"offset-(500000|1000000)ns-(dantzig-(held|cycle|open)|pgs-(held|cycle))", case)
+              assert all(type(row[k]) is int for k in ("rows", "last_sim_ns", "rows_with_contact"))
+              print(f'| {case} | {labels[row["end_reason"]]} | {row["rows"]} | {row["last_sim_ns"]/1e6:.1f} | {row["rows_with_contact"]} |')
+          PY
+          fi
+
+      - name: Stop the CI simulation environment
+        if: ${{ always() && (steps.image.outcome == 'success' || steps.image.outcome == 'failure') }}
+        run: python3 tools/dev/duk-dev.py down
