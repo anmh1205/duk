@@ -20,6 +20,7 @@ def test_all_benchmarks_validate_with_registered_metrics():
     files = sorted(_ROOT.glob("*/*.json"))
     assert {p.relative_to(_ROOT).as_posix() for p in files} == {
         "balancing/closed_loop_ekf_b1.json",
+        "balancing/closed_loop_ekf_b2.json",
         "balancing/lean_recovery_lqr_vs_wbc.json",
         "balancing/whole_body_priority.json",
         "contact/drop_touchdown.json",

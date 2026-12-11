@@ -1,4 +1,4 @@
-"""Check local B1 run bundles and export compact, control-time curves (no ROS)."""
+"""Check local B1/B2 run bundles and export compact, control-time curves (no ROS)."""
 
 import argparse
 import hashlib
@@ -16,6 +16,13 @@ from duk_core.experiments.schema import load_spec, thaw
 from duk_core.metrics.control import effort_rms, settling_time
 
 SPEC = Path(__file__).with_name("closed_loop_ekf_b1.json")
+B2_SPEC = SPEC.with_name("closed_loop_ekf_b2.json")
+PREFIX_PAIRS = (
+    ("baseline", "ekf_low_mu", 0.2),
+    ("ekf_dropout", "ekf_low_mu_dropout", 0.2),
+    ("baseline", "ekf_dropout", 0.3),
+    ("ekf_low_mu", "ekf_low_mu_dropout", 0.3),
+)
 PERIOD = 0.005
 HORIZON = 0.9
 UPRIGHT = 0.05596709157140772
@@ -81,7 +88,63 @@ def vector(x, n, name):
     return a
 
 
-def case_output(path, arm, spec, seed, bounds, expected_commit=None):
+def b2_layout(cs, n):
+    # A relabelled contact frame, interval mean, or integer mask must not be
+    # interpreted as an instantaneous two-wheel SI measurement.
+    layout = {
+        "q": ("mixed", "reduced", "sampled_state", (n, 11), "f"),
+        "v": ("mixed", "reduced", "sampled_state", (n, 10), "f"),
+        "tau": ("N m", "actuators", "held_command", (n, 4), "f"),
+        "slip_velocities": (
+            "m/s",
+            "wheel contact tangents",
+            "sampled_state",
+            (n, 2, 2),
+            "f",
+        ),
+        "contact_forces": ("N", "wheel contact", "sampled_state", (n, 2, 3), "f"),
+        "contact_geometry_valid": ("", "wheel contact", "sampled_state", (n, 2), "b"),
+        **{
+            key: ("", "", "event", (n,), "O")
+            for key in ("control", "estimate", "schedule")
+        },
+    }
+    for key, (unit, frame, semantics, shape, kind) in layout.items():
+        c = cs[key]
+        need(
+            (c.unit, c.frame, c.semantics, c.values.shape, c.values.dtype.kind)
+            == (unit, frame, semantics, shape, kind),
+            "wrong B2 channel contract: " + key,
+        )
+
+
+def b2_encoder_draws(seed, settings):
+    """Replay the independent encoder stream, including masked packets."""
+    rng = np.random.default_rng(np.random.SeedSequence(seed, spawn_key=(1,)))
+    scales = [
+        np.broadcast_to(settings[k + "_noise"], (4,)) for k in ("position", "velocity")
+    ]
+    while True:
+        yield tuple(rng.normal(scale=scale) for scale in scales)
+
+
+def prefix_signature(t, channels, stop):
+    # Exclude the event row: its newly held command already sees the fault.
+    if t[-1] < stop:
+        return None
+    mask = t < stop
+    payload = {
+        k: channels[k][mask].tolist() for k in ("q", "v", "tau", "control", "estimate")
+    }
+    payload["time"] = t[mask].tolist()
+    data = json.dumps(payload, sort_keys=True, allow_nan=False, separators=(",", ":"))
+    return {
+        "rows": int(mask.sum()),
+        "sha256": hashlib.sha256(data.encode()).hexdigest(),
+    }
+
+
+def case_output(path, arm, spec, seed, bounds, expected_commit=None, factorial=False):
     b = RunBundle.load(path)
     cfg, wanted = b.spec.to_dict(), spec.to_dict() | {"seed": seed}
     inp = {}
@@ -96,12 +159,21 @@ def case_output(path, arm, spec, seed, bounds, expected_commit=None):
         "wrong provenance seed",
     )
     source_receipt(b.provenance, expected_commit)
+    if factorial and expected_commit is not None:
+        need(
+            not b.provenance["git_dirty"],
+            "pinned B2 evidence requires a clean checkout",
+        )
     need(
         b.provenance["parameter_status"] == "synthetic_research_only",
         "wrong parameter provenance",
     )
     need(b.trace.metadata["parameter_status"] == "synthetic_research_only", "scope")
-    ekf = arm.startswith("ekf")
+    ekf = wanted["estimator"]["name"] == "ekf"
+    has_blackout = any(
+        ev["field"] == "sensors.encoder_dropout" and ev["value"] is True
+        for ev in wanted["schedule"]
+    )
     need(
         b.trace.metadata["observation_source"] == ("sensors" if ekf else "truth"),
         "wrong feedback source",
@@ -109,6 +181,10 @@ def case_output(path, arm, spec, seed, bounds, expected_commit=None):
     cs = b.trace.channels
     v = {k: x.values for k, x in cs.items()}
     t = b.trace.time
+    if factorial:
+        b2_layout(cs, len(t))
+        enc = wanted["sensors"]["settings"]["encoders"]
+        draws = b2_encoder_draws(seed, enc)
     complete = b.terminal_reason == "t_final" and t[-1] == HORIZON
     need(t[0] == 0 and t[-1] <= HORIZON, "invalid time endpoints")
     ref = np.arange(len(t)) * (PERIOD / 4)
@@ -159,6 +235,7 @@ def case_output(path, arm, spec, seed, bounds, expected_commit=None):
     need(("estimate" in v) == ekf, "missing/unexpected estimator channel")
     missing = []
     angle_errors, v_errors, status, estimated_pitch = [], [], [], []
+    rotvec_errors = []
     for i, report in enumerate(reports):
         req = np.asarray(report["requested"])
         need(
@@ -180,7 +257,11 @@ def case_output(path, arm, spec, seed, bounds, expected_commit=None):
                     equal(report, reports[i - 1]), "held report changed within interval"
                 )
             continue
-        drop = arm == "ekf_low_mu_dropout" and 0.3 <= t[i] < 0.32
+        drop = has_blackout and 0.3 <= t[i] < 0.32
+        if factorial:
+            # SyntheticSensors draws position then rate before masking. Reduced
+            # q[7:]/v[6:] match the four measured hip and relative-wheel axes.
+            q_noise, v_noise = next(draws)
         need(
             report["status"] == ("missing_state" if drop else "solved"),
             "control status",
@@ -215,6 +296,16 @@ def case_output(path, arm, spec, seed, bounds, expected_commit=None):
                 need(isinstance(state, dict), "invalid EKF control state")
                 q_est = vector(state["q"], 11, "invalid EKF state position")
                 v_est = vector(state["v"], 10, "invalid EKF state velocity")
+                if factorial:
+                    need(
+                        np.array_equal(
+                            q_est[7:], v["q"][i, 7:] + enc["position_bias"] + q_noise
+                        )
+                        and np.array_equal(
+                            v_est[6:], v["v"][i, 6:] + enc["velocity_bias"] + v_noise
+                        ),
+                        "encoder samples do not match declared seed/decision",
+                    )
                 quat = q_est[3:7]
                 need(
                     abs(np.linalg.norm(quat) - 1) < 1e-9
@@ -229,7 +320,10 @@ def case_output(path, arm, spec, seed, bounds, expected_commit=None):
                     ),
                     "EKF control state inconsistent with archived estimate",
                 )
-            angle_errors.append(float((est_rot.inv() * R[i]).magnitude()))
+            relative = est_rot.inv() * R[i]
+            angle_errors.append(float(relative.magnitude()))
+            if factorial:
+                rotvec_errors.append(relative.as_rotvec())
             v_errors.append(
                 float(np.linalg.norm(R[i].apply(v["v"][i, :3].copy()) - v_world))
             )
@@ -277,7 +371,17 @@ def case_output(path, arm, spec, seed, bounds, expected_commit=None):
     }
     need(equal(verdict, thaw(b.acceptance)), "archived acceptance mismatch")
     idx = [*ix, len(t) - 1]
+    extra = {}
+    if factorial:
+        need(ekf and len(rotvec_errors) > 0, "no factorial EKF observations")
+        extra["orientation_rmse_est_body_xyz_rad"] = np.sqrt(
+            np.mean(np.square(rotvec_errors), axis=0)
+        ).tolist()
+        extra["matched_prefix"] = {
+            str(stop): prefix_signature(t, v, stop) for stop in (0.2, 0.3)
+        }
     return {
+        **extra,
         "terminal_reason": b.terminal_reason,
         "completed_horizon": bool(complete),
         "accepted": bool(complete and all(verdict.values())),
@@ -314,8 +418,50 @@ def case_output(path, arm, spec, seed, bounds, expected_commit=None):
     }
 
 
-def summarize(root, *, expected_commit=None):
-    spec = load_spec(SPEC)
+def paired_results(cases, seeds, common_source):
+    """Per-seed descriptive contrasts; never compare different final times."""
+    out, mismatch = {}, False
+    for seed in seeds:
+        cell = {
+            arm: cases[f"{arm}--seed-{seed}"]
+            for arm in ("baseline", "ekf_low_mu", "ekf_dropout", "ekf_low_mu_dropout")
+        }
+        pairs = {}
+        for a, b, stop in PREFIX_PAIRS:
+            a_sig = cell[a].get("matched_prefix", {}).get(str(stop))
+            b_sig = cell[b].get("matched_prefix", {}).get(str(stop))
+            ok = (
+                None
+                if a_sig is None or b_sig is None or not common_source
+                else a_sig == b_sig
+            )
+            mismatch |= ok is False
+            pairs[f"{a}/{b}"] = {"before_s": stop, "matched": ok}
+        contrasts = None
+        if all(c.get("completed_horizon") for c in cell.values()) and all(
+            v["matched"] is True for v in pairs.values()
+        ):
+            nominal, friction, dropout, both = (
+                row["curves"]["plant_lean_rad"][-1] for row in cell.values()
+            )
+            contrasts = {
+                "friction_without_dropout": friction - nominal,
+                "friction_with_dropout": both - dropout,
+                "dropout_without_friction_switch": dropout - nominal,
+                "dropout_with_friction_switch": both - friction,
+                "interaction": both - friction - dropout + nominal,
+            }
+        out[str(seed)] = {
+            "paired_prefix": pairs,
+            "signed_final_lean_contrasts_rad": contrasts,
+        }
+    return out, mismatch
+
+
+def summarize(root, *, expected_commit=None, study="b1"):
+    need(study in ("b1", "b2"), "unknown study")
+    benchmark = B2_SPEC if study == "b2" else SPEC
+    spec = load_spec(benchmark)
     cases = {}
     for arm, scenario in spec.cases():
         for seed in spec.data["seeds"]:
@@ -328,6 +474,7 @@ def summarize(root, *, expected_commit=None):
                     seed,
                     spec.acceptance_for(arm),
                     expected_commit,
+                    study == "b2",
                 )
             except (
                 KeyError,
@@ -362,13 +509,21 @@ def summarize(root, *, expected_commit=None):
         for x in complete
     }
     mismatched_sources = len(source_keys) > 1
+    extra, bad_pair = {}, False
+    if study == "b2":
+        paired, bad_pair = paired_results(
+            cases, spec.data["seeds"], not mismatched_sources
+        )
+        extra = {"paired_by_seed": paired, "paired_prefix_mismatch": bad_pair}
     return {
-        "schema": "duk.b1.summary.v1",
+        **extra,
+        "schema": f"duk.{study}.summary.v1",
         "mixed_run_provenance": mismatched_sources,
         "scope": "offline synthetic reduced floating-base simulation; no ROS/Gazebo/R42/hardware validation",
-        "benchmark_sha256": sha(SPEC),
+        "benchmark_sha256": sha(benchmark),
         "cases": cases,
         "accepted": not mismatched_sources
+        and not bad_pair
         and all(x["accepted"] for x in cases.values()),
     }
 
@@ -380,14 +535,18 @@ def main():
     p.add_argument(
         "--expected-commit", help="require this full Git SHA in every receipt"
     )
+    p.add_argument("--study", choices=("b1", "b2"), default="b1")
     args = p.parse_args()
-    result = summarize(args.bundles, expected_commit=args.expected_commit)
+    result = summarize(
+        args.bundles, expected_commit=args.expected_commit, study=args.study
+    )
     with args.output.open("x", encoding="utf-8") as f:
         json.dump(result, f, indent=2, allow_nan=False)
         f.write("\n")
     return (
         2
         if result["mixed_run_provenance"]
+        or result.get("paired_prefix_mismatch", False)
         or any("invalid_evidence" in x for x in result["cases"].values())
         else int(not result["accepted"])
     )
